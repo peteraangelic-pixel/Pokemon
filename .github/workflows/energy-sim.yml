@@ -6,14 +6,25 @@ on:
   pull_request:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
+concurrency:
+  group: energy-sim-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   energy-sim:
-    name: Rust/Rayon + Python FFI + multiprocessing
+    name: Rust/Rayon + Python FFI + multiprocessing + evolution
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
       - name: Rust tests (Rayon)
         working-directory: energy-sim/rust
         run: cargo test
@@ -23,7 +34,7 @@ jobs:
       - name: Build release cdylib
         working-directory: energy-sim/rust
         run: cargo build --release
-      - name: Python model + multiprocessing tests
+      - name: Python model + multiprocessing + evolution tests
         working-directory: energy-sim
         run: python3 -m unittest discover -s tests -p 'test_model.py' -v
       - name: Required Rust FFI cross-check
@@ -31,11 +42,11 @@ jobs:
         env:
           ENERGY_SIM_REQUIRE_FFI: "1"
         run: python3 -m unittest discover -s tests -p 'test_ffi.py' -v
-      - name: Generate hourly scenarios, optimization and PL/EN reports
+      - name: Generate hourly scenarios, evolutionary optimization and PL/EN reports
         working-directory: energy-sim
         env:
           ENERGY_SIM_REQUIRE_FFI: "1"
-        run: python3 -m energy_sim --samples 64 --backend ffi --workers 2 all
+        run: python3 -m energy_sim --samples 64 --population 48 --generations 6 --elite 8 --backend ffi --workers 2 all
       - name: Archive energy-sim evidence
         uses: actions/upload-artifact@v4
         with:

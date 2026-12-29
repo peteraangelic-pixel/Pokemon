@@ -34,6 +34,20 @@ python3 -m energy_sim --samples 128 --backend ffi all
 Bez Rayonu ten sam kod działa sekwencyjnie. ABI ma wersję 1 i jest sprawdzane
 przy ładowaniu.
 
+## Ewolucja architektur
+
+`optimize` i `all` używają algorytmu ewolucyjnego: elita rodziców, krzyżowanie
+i mutacje o malejącej skali. Populacja i liczba pokoleń są konfigurowalne:
+
+```bash
+python3 -m energy_sim --population 48 --generations 6 --elite 8 optimize
+python3 -m energy_sim --population 48 --generations 6 --elite 8 all --out results
+```
+
+Każde pokolenie jest oceniane partią przez Rust/Rayon albo Python/multiprocessing.
+Powstają `evolution_*_history.csv`, `evolution_*_top.csv` i `evolution_*.json`.
+To heurystyka screeningowa, nie dowód globalnego optimum.
+
 ## Komendy
 
 ```bash
@@ -49,6 +63,7 @@ Opcje globalne działają przed lub po podkomendzie. `all` tworzy:
 - `results/summary.json` — wyniki, konfiguracje i metadane backendu;
 - `results/scenarios.csv` — porównanie scenariuszy;
 - `results/trace_blok_ai.csv` — 8760 wierszy godzinowego bilansu;
+- `results/evolution_*` — historia pokoleń, top rozwiązania i JSON;
 - `results/raport-pl.md` i `results/raport-en.md` — raporty.
 
 ## GitHub Actions
@@ -57,6 +72,12 @@ Workflow [`.github/workflows/energy-sim.yml`](../.github/workflows/energy-sim.ym
 buduje Rust z Rayonem i bez Rayonu, wykonuje testy Python/multiprocessing,
 wymusza test zgodności FFI i generuje raporty. Wyniki są archiwizowane jako
 artifact `energy-sim-results`.
+
+## Przegląd innych projektów i fale
+
+Wnioski z przeglądu kontowych repo i zdalnych gałęzi są w
+[REVIEW_REPO_2026-12-29.md](REVIEW_REPO_2026-12-29.md). Ocena opcjonalnego
+wykorzystania fal oceanu — [WAVE_ENERGY.md](WAVE_ENERGY.md).
 
 ## Ważne ograniczenia
 

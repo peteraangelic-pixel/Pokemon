@@ -3,6 +3,7 @@ import unittest
 
 from energy_sim.cost import crf
 from energy_sim.dispatch import simulate
+from energy_sim.evolution import caps_to_genome, evolve, genome_to_caps
 from energy_sim.optimize import _neighbors, evaluate
 from energy_sim.parallel import evaluate_batch
 from energy_sim.profiles import make_profiles
@@ -74,6 +75,31 @@ class ModelTests(unittest.TestCase):
         neighbors = _neighbors(with_storage, 100.0)
         self.assertTrue(any(item["li_p"] == 0.0 and item["li_e"] == 0.0
                             for item in neighbors))
+
+    def test_evolution_is_deterministic_across_backends(self):
+        kwargs = dict(
+            population=8, generations=3, elite=2, seed=7,
+            co2_limit=50.0, backend="python",
+        )
+        sequential = evolve(self.profiles, TECHS, {"cyclic": False},
+                            workers=1, **kwargs)
+        parallel = evolve(self.profiles, TECHS, {"cyclic": False},
+                          workers=2, **kwargs)
+        self.assertEqual(sequential.evaluations, 24)
+        self.assertEqual(len(sequential.history), 3)
+        self.assertEqual(sequential.history, parallel.history)
+        if sequential.best is None:
+            self.assertIsNone(parallel.best)
+        else:
+            self.assertEqual(sequential.best["caps"], parallel.best["caps"])
+            self.assertAlmostEqual(sequential.best["objective_usd"],
+                                   parallel.best["objective_usd"], places=6)
+
+    def test_genome_storage_duration_roundtrip(self):
+        genome = caps_to_genome({"pv": 1.0, "li_p": 2.0, "li_e": 8.0}, 1.0)
+        caps = genome_to_caps(genome)
+        self.assertAlmostEqual(caps["li_e"], 8.0)
+        self.assertAlmostEqual(caps["li_p"], 2.0)
 
     def test_crf_zero_rate(self):
         self.assertAlmostEqual(crf(0.0, 30.0), 1.0 / 30.0)

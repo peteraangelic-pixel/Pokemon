@@ -101,6 +101,13 @@ def build_report(language, data):
     sensitivity = _sensitivity_rows(data["sensitivity"])
     flagship = _caps_str(data.get("flagship", {}).get("caps"))
     backend = data.get("backend_available", "unknown")
+    evolution = data.get("evolution", {})
+    evolution_evaluations = sum(item.get("evaluations", 0) for item in evolution.values())
+    evolution_note = (
+        f"{data.get('population', '?')} osobników × {data.get('generations', '?')} pokoleń; "
+        f"{evolution_evaluations} ewaluacji łącznie dla trzech progów CO2."
+        if evolution else "Heurystyka losowych próbek i zstępu współrzędnych."
+    )
     if pl:
         return f"""# energy-sim — {title}
 
@@ -131,8 +138,10 @@ istotne przy interpretacji niezawodności.
 
 ## 4. Najlepszy znaleziony układ
 
-Heurystyka losowych próbek i zstępu współrzędnych, nie gwarancja globalnego
-optimum. Próg EUE wynosi 0,1% rocznego obciążenia.
+Optymalizacja architektur jest ewolucyjna: elita rodziców, krzyżowanie i mutacje
+o malejącej skali; każde pokolenie jest oceniane równolegle. {evolution_note}
+To nie jest gwarancja globalnego optimum. Próg EUE wynosi 0,1% rocznego obciążenia.
+Wrażliwość używa losowych próbek i zstępu współrzędnych.
 
 {best}
 
@@ -193,8 +202,10 @@ LCOE excludes the EUE penalty; “cost with EUE” includes it.
 
 ## 4. Best architecture found
 
-The heuristic uses random samples and coordinate descent, not a proof of
-global optimality. The EUE threshold is 0.1% of annual load.
+Architecture optimization is evolutionary: elite parents, crossover and mutations
+with decreasing scale; every generation is evaluated in parallel. {evolution_note}
+This is not a proof of global optimality. The EUE threshold is 0.1% of annual load.
+Sensitivity uses random samples and coordinate descent.
 
 {best}
 
