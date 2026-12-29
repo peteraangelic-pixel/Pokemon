@@ -77,7 +77,8 @@ artifact `energy-sim-results`.
 
 Wnioski z przeglądu kontowych repo i zdalnych gałęzi są w
 [REVIEW_REPO_2026-12-29.md](REVIEW_REPO_2026-12-29.md). Ocena opcjonalnego
-wykorzystania fal oceanu — [WAVE_ENERGY.md](WAVE_ENERGY.md).
+wykorzystania fal oceanu — [WAVE_ENERGY.md](WAVE_ENERGY.md). Najnowsza walidacja
+pełnego przebiegu ewolucji — [WALIDACJA_EWOLUCJI_2026-12-29.md](WALIDACJA_EWOLUCJI_2026-12-29.md).
 
 ## Ważne ograniczenia
 
