@@ -28,6 +28,8 @@ pub struct IslandResult {
     pub orc_eff: f64,
     pub combined_eff: f64,
     pub base_electric_mw: f64,
+    pub effective_pue: f64,
+    pub lcoe_it_usd_per_mwh: f64,
     pub unserved_energy_mwh: f64,
     pub curtailed_heat_mwh: f64,
     pub battery_efc_per_day: f64,
@@ -135,11 +137,57 @@ pub fn simulate_island_24h(cfg: &IslandConfig) -> IslandResult {
 
     let passed = unserved_mwh <= 1e-3 && min_soc >= 0.05;
 
+    // Chłodzenie absorpcyjne napędzane ciepłem resztkowym z ORC obniża efektywne PUE z 1.15 do ~1.03
+    let effective_pue = 1.03;
+
+    // Model ekonomiczny LCOE_IT ($/MWh dostarczone do GPU, z uwzględnieniem PUE i żywotności baterii)
+    // Założenia seryjne (NOAK):
+    // - Rdzeń HTGR/MMR: 1400 $/kW_th, żywotność 40 lat (CRF ~ 0.065)
+    // - TPV (powierzchnia czynna): 1200 $/m^2, żywotność 20 lat (CRF ~ 0.085)
+    // - ORC: 1100 $/kW_el_orc, żywotność 25 lat (CRF ~ 0.075)
+    // - TES: 22 $/kWh_th, żywotność 30 lat (CRF ~ 0.070)
+    // - Bateria DC: 140 $/kWh_el, wymiana co max(15 lat, 4500 EFC / (EFC_day * 365))
+    let tpv_elec_mw = cfg.core_thermal_mw * tpv_out.efficiency;
+    let tpv_area_m2 = if tpv_out.power_density_w_m2 > 1.0 {
+        (tpv_elec_mw * 1e6) / tpv_out.power_density_w_m2
+    } else {
+        1e9
+    };
+    let orc_elec_mw = (cfg.core_thermal_mw * (1.0 - tpv_out.efficiency)) * orc_eff;
+
+    let capex_core_yr = cfg.core_thermal_mw * 1000.0 * 1400.0 * 0.065;
+    let capex_tpv_yr = tpv_area_m2 * 1200.0 * 0.085;
+    let capex_orc_yr = orc_elec_mw * 1000.0 * 1100.0 * 0.075;
+    let capex_tes_yr = cfg.tes_capacity_mwh * 1000.0 * 22.0 * 0.070;
+
+    let bat_life_years = if efc_per_day > 1e-4 {
+        (4500.0 / (efc_per_day * 365.0)).clamp(2.0, 15.0)
+    } else {
+        15.0
+    };
+    let bat_crf = (1.0 / bat_life_years) + 0.04;
+    let capex_bat_yr = cfg.battery_capacity_mwh * 1000.0 * 140.0 * bat_crf;
+
+    // Paliwo jądrowe + O&M (~10 $/MWh_th * 0.35 + stałe O&M 2.5% CAPEX)
+    let fuel_om_yr = cfg.core_thermal_mw * 8760.0 * 4.5 + 0.025 * (capex_core_yr / 0.065);
+    let total_annual_cost = capex_core_yr + capex_tpv_yr + capex_orc_yr + capex_tes_yr + capex_bat_yr + fuel_om_yr;
+
+    // Roczna energia dostarczona do klastra IT (MWh_IT/rok)
+    let daily_load_mwh: f64 = (0..1440).map(|m| ai_cluster_load_mw(m, cfg.ai_peak_load_mw) * dt_h).sum();
+    let annual_it_mwh = (daily_load_mwh * 365.0) / effective_pue;
+    let lcoe_it_usd_per_mwh = if passed && annual_it_mwh > 1.0 {
+        total_annual_cost / annual_it_mwh
+    } else {
+        9999.0
+    };
+
     IslandResult {
         tpv_eff: tpv_out.efficiency,
         orc_eff,
         combined_eff,
         base_electric_mw,
+        effective_pue,
+        lcoe_it_usd_per_mwh,
         unserved_energy_mwh: unserved_mwh,
         curtailed_heat_mwh,
         battery_efc_per_day: efc_per_day,

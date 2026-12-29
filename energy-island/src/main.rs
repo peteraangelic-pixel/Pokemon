@@ -3,160 +3,221 @@ mod sim;
 
 use physics::TpvParams;
 use rayon::prelude::*;
-use sim::{simulate_island_24h, IslandConfig};
+use sim::{simulate_island_24h, IslandConfig, IslandResult};
 use std::fs::File;
 use std::io::{BufWriter, Write};
 use std::time::Instant;
 
-struct SweepRow {
+/// Szybki, deterministyczny PRNG (Xorshift64*)
+struct Rng(u64);
+impl Rng {
+    fn next_u64(&mut self) -> u64 {
+        let mut x = self.0;
+        x ^= x >> 12;
+        x ^= x << 25;
+        x ^= x >> 27;
+        self.0 = x;
+        x.wrapping_mul(0x2545_F491_4F6C_DD1D)
+    }
+    fn f64(&mut self) -> f64 {
+        (self.next_u64() >> 11) as f64 / ((1u64 << 53) as f64)
+    }
+    fn range(&mut self, lo: f64, hi: f64) -> f64 {
+        lo + (hi - lo) * self.f64()
+    }
+    fn normal_approx(&mut self) -> f64 {
+        // Suma 3 zmiennych U(-1, 1) daje przybliżenie rozkładu normalnego
+        (self.f64() + self.f64() + self.f64()) * 2.0 / 3.0 - 1.0
+    }
+}
+
+#[derive(Clone, Debug)]
+struct Genome {
+    core_thermal_mw: f64,
     t_emitter_k: f64,
     t_cell_k: f64,
     bandgap_ev: f64,
     r_sub: f64,
-    bat_mwh: f64,
     tes_mwh: f64,
-    tpv_eff: f64,
-    orc_eff: f64,
-    combined_eff: f64,
-    base_el_mw: f64,
-    unserved_mwh: f64,
-    efc_day: f64,
-    min_soc: f64,
-    passed: bool,
+    bat_mwh: f64,
+    bat_c_rate: f64,
+}
+
+impl Genome {
+    fn random(rng: &mut Rng) -> Self {
+        Self {
+            core_thermal_mw: rng.range(280.0, 520.0),
+            t_emitter_k: rng.range(1300.0, 1800.0),
+            t_cell_k: rng.range(330.0, 470.0),
+            bandgap_ev: rng.range(0.50, 0.78),
+            r_sub: rng.range(0.90, 0.985),
+            tes_mwh: rng.range(50.0, 600.0),
+            bat_mwh: rng.range(30.0, 350.0),
+            bat_c_rate: rng.range(0.8, 2.5),
+        }
+    }
+
+    fn mutate(&self, rng: &mut Rng, scale: f64) -> Self {
+        let mut g = self.clone();
+        g.core_thermal_mw = (g.core_thermal_mw + rng.normal_approx() * 40.0 * scale).clamp(250.0, 600.0);
+        g.t_emitter_k = (g.t_emitter_k + rng.normal_approx() * 80.0 * scale).clamp(1250.0, 1850.0);
+        g.t_cell_k = (g.t_cell_k + rng.normal_approx() * 25.0 * scale).clamp(320.0, 480.0);
+        g.bandgap_ev = (g.bandgap_ev + rng.normal_approx() * 0.05 * scale).clamp(0.48, 0.80);
+        g.r_sub = (g.r_sub + rng.normal_approx() * 0.015 * scale).clamp(0.88, 0.985);
+        g.tes_mwh = (g.tes_mwh + rng.normal_approx() * 60.0 * scale).clamp(20.0, 800.0);
+        g.bat_mwh = (g.bat_mwh + rng.normal_approx() * 40.0 * scale).clamp(20.0, 400.0);
+        g.bat_c_rate = (g.bat_c_rate + rng.normal_approx() * 0.3 * scale).clamp(0.5, 3.0);
+        g
+    }
+
+    fn to_config(&self) -> IslandConfig {
+        IslandConfig {
+            core_thermal_mw: self.core_thermal_mw,
+            tpv: TpvParams {
+                t_emitter_k: self.t_emitter_k,
+                t_cell_k: self.t_cell_k,
+                bandgap_ev: self.bandgap_ev,
+                r_sub_bandgap: self.r_sub,
+                eqe: 0.92,
+                emissivity_above: 0.90,
+                fill_factor: 0.82,
+            },
+            orc_carnot_fraction: 0.52,
+            t_amb_k: 298.0,
+            tes_capacity_mwh: self.tes_mwh,
+            battery_capacity_mwh: self.bat_mwh,
+            battery_max_power_mw: self.bat_mwh * self.bat_c_rate,
+            battery_one_way_eff: 0.96,
+            ai_peak_load_mw: 250.0,
+        }
+    }
+}
+
+#[derive(Clone)]
+struct Evaluated {
+    genome: Genome,
+    res: IslandResult,
 }
 
 fn main() {
     let t0 = Instant::now();
+    let generations = 40;
+    let pop_size = 500;
+    let top_k = 12;
 
-    let t_emitters = [1350.0, 1450.0, 1550.0, 1650.0, 1750.0];
-    let t_cells = [340.0, 380.0, 420.0, 460.0];
-    let bandgaps = [0.55, 0.60, 0.65, 0.70, 0.75];
-    let r_subs = [0.92, 0.95, 0.97, 0.985];
-    let bat_caps = [50.0, 100.0, 150.0, 200.0, 300.0];
-    let tes_caps = [100.0, 250.0, 500.0];
+    let mut rng = Rng(0xDEAD_BEEF_CAFE_2026);
+    let mut population: Vec<Genome> = (0..pop_size).map(|_| Genome::random(&mut rng)).collect();
 
-    let mut params = Vec::new();
-    for &te in &t_emitters {
-        for &tc in &t_cells {
-            for &eg in &bandgaps {
-                for &rs in &r_subs {
-                    for &bat in &bat_caps {
-                        for &tes in &tes_caps {
-                            params.push((te, tc, eg, rs, bat, tes));
-                        }
-                    }
+    let hist_file = File::create("evolution_history.csv").expect("evolution_history.csv");
+    let mut hist_w = BufWriter::new(hist_file);
+    writeln!(hist_w, "gen,passed_count,best_lcoe_it,best_combined_eff,best_core_mw,best_bat_mwh").unwrap();
+
+    println!(
+        "Start ewolucji energy-island: {} pokolen x {} osobnikow = {} symulacji (Rayon threads: {})",
+        generations,
+        pop_size,
+        generations * pop_size,
+        rayon::current_num_threads()
+    );
+
+    let mut final_evals: Vec<Evaluated> = Vec::new();
+
+    for gen in 0..generations {
+        let mut evals: Vec<Evaluated> = population
+            .par_iter()
+            .map(|g| {
+                let res = simulate_island_24h(&g.to_config());
+                Evaluated {
+                    genome: g.clone(),
+                    res,
                 }
-            }
+            })
+            .collect();
+
+        // Sortowanie: najpierw passed=true, potem najniższe LCOE_IT ($/MWh_IT)
+        evals.sort_by(|a, b| {
+            b.res
+                .passed
+                .cmp(&a.res.passed)
+                .then_with(|| a.res.lcoe_it_usd_per_mwh.partial_cmp(&b.res.lcoe_it_usd_per_mwh).unwrap())
+        });
+
+        let passed_count = evals.iter().filter(|e| e.res.passed).count();
+        let best = &evals[0];
+        writeln!(
+            hist_w,
+            "{},{},{:.2},{:.4},{:.1},{:.1}",
+            gen,
+            passed_count,
+            best.res.lcoe_it_usd_per_mwh,
+            best.res.combined_eff,
+            best.genome.core_thermal_mw,
+            best.genome.bat_mwh
+        )
+        .unwrap();
+
+        if gen % 10 == 0 || gen == generations - 1 {
+            println!(
+                "Gen {:2}: passed={:3}/{} | Best LCOE_IT=${:.2}/MWh | eff={:.1}% | core={:.0}MW_th | bat={:.0}MWh",
+                gen,
+                passed_count,
+                pop_size,
+                best.res.lcoe_it_usd_per_mwh,
+                best.res.combined_eff * 100.0,
+                best.genome.core_thermal_mw,
+                best.genome.bat_mwh
+            );
         }
+
+        if gen == generations - 1 {
+            final_evals = evals;
+            break;
+        }
+
+        // Selekcja Top-K rodziców + mutacje z malejącą skalą
+        let parents: Vec<Genome> = evals.iter().take(top_k).map(|e| e.genome.clone()).collect();
+        let scale = (1.0 - (gen as f64) / (generations as f64)).max(0.15);
+
+        let mut next_pop = parents.clone(); // elityzm
+        while next_pop.len() < pop_size {
+            let p_idx = (rng.next_u64() as usize) % parents.len();
+            next_pop.push(parents[p_idx].mutate(&mut rng, scale));
+        }
+        population = next_pop;
     }
 
-    let total = params.len();
-    println!("Start sweepu energy-island: {} konfiguracji (Rayon threads: {})", total, rayon::current_num_threads());
-
-    let mut rows: Vec<SweepRow> = params
-        .par_iter()
-        .map(|&(te, tc, eg, rs, bat, tes)| {
-            let cfg = IslandConfig {
-                core_thermal_mw: 380.0, // ~380 MW_th stałomocowy rdzeń HTGR/MMR dla klastra AI 250 MW peak
-                tpv: TpvParams {
-                    t_emitter_k: te,
-                    t_cell_k: tc,
-                    bandgap_ev: eg,
-                    r_sub_bandgap: rs,
-                    eqe: 0.92,
-                    emissivity_above: 0.90,
-                    fill_factor: 0.82,
-                },
-                orc_carnot_fraction: 0.52,
-                t_amb_k: 298.0,
-                tes_capacity_mwh: tes,
-                battery_capacity_mwh: bat,
-                battery_max_power_mw: bat * 1.5, // 1.5C zoptymalizowane pod szybkie piki GPU
-                battery_one_way_eff: 0.96,       // ~92.2% round-trip DC-DC
-                ai_peak_load_mw: 250.0,
-            };
-
-            let res = simulate_island_24h(&cfg);
-            SweepRow {
-                t_emitter_k: te,
-                t_cell_k: tc,
-                bandgap_ev: eg,
-                r_sub: rs,
-                bat_mwh: bat,
-                tes_mwh: tes,
-                tpv_eff: res.tpv_eff,
-                orc_eff: res.orc_eff,
-                combined_eff: res.combined_eff,
-                base_el_mw: res.base_electric_mw,
-                unserved_mwh: res.unserved_energy_mwh,
-                efc_day: res.battery_efc_per_day,
-                min_soc: res.min_battery_soc,
-                passed: res.passed,
-            }
-        })
-        .collect();
-
-    // Sortuj: najpierw passed=true, potem najwyższa sprawność całkowita
-    rows.sort_by(|a, b| {
-        b.passed
-            .cmp(&a.passed)
-            .then_with(|| b.combined_eff.partial_cmp(&a.combined_eff).unwrap())
-    });
-
-    let file = File::create("results.csv").expect("Nie mozna utworzyc results.csv");
-    let mut w = BufWriter::new(file);
+    // Zapis Top 20 rozwiązań końcowych
+    let top_file = File::create("top_solutions.csv").expect("top_solutions.csv");
+    let mut top_w = BufWriter::new(top_file);
     writeln!(
-        w,
-        "t_emitter_k,t_cell_k,bandgap_ev,r_sub,bat_mwh,tes_mwh,tpv_eff,orc_eff,combined_eff,base_el_mw,unserved_mwh,efc_day,min_soc,passed"
+        top_w,
+        "rank,lcoe_it_usd_mwh,combined_eff,tpv_eff,orc_eff,core_mw,t_emitter_k,t_cell_k,bandgap_ev,r_sub,tes_mwh,bat_mwh,bat_c_rate,efc_day,min_soc,passed"
     )
     .unwrap();
 
-    for r in &rows {
+    for (i, e) in final_evals.iter().take(20).enumerate() {
         writeln!(
-            w,
-            "{:.1},{:.1},{:.2},{:.3},{:.1},{:.1},{:.4},{:.4},{:.4},{:.2},{:.4},{:.3},{:.3},{}",
-            r.t_emitter_k,
-            r.t_cell_k,
-            r.bandgap_ev,
-            r.r_sub,
-            r.bat_mwh,
-            r.tes_mwh,
-            r.tpv_eff,
-            r.orc_eff,
-            r.combined_eff,
-            r.base_el_mw,
-            r.unserved_mwh,
-            r.efc_day,
-            r.min_soc,
-            r.passed
+            top_w,
+            "{},{:.2},{:.4},{:.4},{:.4},{:.1},{:.1},{:.1},{:.3},{:.3},{:.1},{:.1},{:.2},{:.3},{:.3},{}",
+            i + 1,
+            e.res.lcoe_it_usd_per_mwh,
+            e.res.combined_eff,
+            e.res.tpv_eff,
+            e.res.orc_eff,
+            e.genome.core_thermal_mw,
+            e.genome.t_emitter_k,
+            e.genome.t_cell_k,
+            e.genome.bandgap_ev,
+            e.genome.r_sub,
+            e.genome.tes_mwh,
+            e.genome.bat_mwh,
+            e.genome.bat_c_rate,
+            e.res.battery_efc_per_day,
+            e.res.min_battery_soc,
+            e.res.passed
         )
         .unwrap();
     }
 
-    let passed_count = rows.iter().filter(|r| r.passed).count();
-    println!(
-        "Zakonczono w {:.2}s | Passed: {}/{} | Top 5 konfiguracji:",
-        t0.elapsed().as_secs_f64(),
-        passed_count,
-        total
-    );
-
-    for (i, r) in rows.iter().take(5).enumerate() {
-        println!(
-            "#{}: T_emit={:.0}K T_cell={:.0}K Eg={:.2}eV R_sub={:.3} | Bat={:.0}MWh TES={:.0}MWh | eff_TPV={:.1}% eff_ORC={:.1}% TOTAL={:.1}% | P_base={:.1}MW EFC/d={:.2} passed={}",
-            i + 1,
-            r.t_emitter_k,
-            r.t_cell_k,
-            r.bandgap_ev,
-            r.r_sub,
-            r.bat_mwh,
-            r.tes_mwh,
-            r.tpv_eff * 100.0,
-            r.orc_eff * 100.0,
-            r.combined_eff * 100.0,
-            r.base_el_mw,
-            r.efc_day,
-            r.passed
-        );
-    }
+    println!("Zakonczono w {:.2}s!", t0.elapsed().as_secs_f64());
 }

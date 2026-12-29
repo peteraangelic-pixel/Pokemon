@@ -36,8 +36,10 @@ jobs:
       - name: Build & Run Sweep (Release + Rayon)
         run: cargo run --release
 
-      - name: Upload results.csv
+      - name: Upload evolution results
         uses: actions/upload-artifact@v4
         with:
-          name: energy-island-results
-          path: energy-island/results.csv
+          name: energy-island-evolution
+          path: |
+            energy-island/evolution_history.csv
+            energy-island/top_solutions.csv
