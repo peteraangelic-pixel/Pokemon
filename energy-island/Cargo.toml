@@ -1,0 +1,13 @@
+[package]
+name = "energy-island"
+version = "0.1.0"
+edition = "2021"
+description = "Symulator wyspy energetycznej dla mega-centrow AI: HTGR + Termofotowoltaika (TPV) + ORC/TES + Bufor Bateryjny DC"
+license = "MIT"
+
+[dependencies]
+rayon = "1.10"
+
+[profile.release]
+opt-level = 3
+lto = true

@@ -1,0 +1,43 @@
+name: Energy Island Simulation (Rust + Rayon)
+
+on:
+  push:
+    branches:
+      - "arena/**"
+      - main
+    paths:
+      - "energy-island/**"
+      - ".github/workflows/energy-island.yml"
+  workflow_dispatch:
+
+jobs:
+  simulate:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: energy-island
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            energy-island/target
+          key: ${{ runner.os }}-cargo-energy-island-${{ hashFiles('energy-island/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-energy-island-
+
+      - name: Build & Run Sweep (Release + Rayon)
+        run: cargo run --release
+
+      - name: Upload results.csv
+        uses: actions/upload-artifact@v4
+        with:
+          name: energy-island-results
+          path: energy-island/results.csv
