@@ -36,6 +36,15 @@ jobs:
       - name: Build & Run Sweep (Release + Rayon)
         run: cargo run --release
 
+      - name: Commit results to branch
+        working-directory: .
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add energy-island/evolution_history.csv energy-island/top_solutions.csv
+          git diff --staged --quiet || git commit -m "results(energy-island): update evolution_history.csv and top_solutions.csv [skip ci]"
+          git push
+
       - name: Upload evolution results
         uses: actions/upload-artifact@v4
         with:
