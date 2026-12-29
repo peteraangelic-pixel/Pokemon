@@ -1,0 +1,45 @@
+name: energy-sim
+
+on:
+  push:
+    branches: ["arena/**"]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  energy-sim:
+    name: Rust/Rayon + Python FFI + multiprocessing
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Rust tests (Rayon)
+        working-directory: energy-sim/rust
+        run: cargo test
+      - name: Rust tests (bez Rayonu)
+        working-directory: energy-sim/rust
+        run: cargo test --no-default-features
+      - name: Build release cdylib
+        working-directory: energy-sim/rust
+        run: cargo build --release
+      - name: Python model + multiprocessing tests
+        working-directory: energy-sim
+        run: python3 -m unittest discover -s tests -p 'test_model.py' -v
+      - name: Required Rust FFI cross-check
+        working-directory: energy-sim
+        env:
+          ENERGY_SIM_REQUIRE_FFI: "1"
+        run: python3 -m unittest discover -s tests -p 'test_ffi.py' -v
+      - name: Generate hourly scenarios, optimization and PL/EN reports
+        working-directory: energy-sim
+        env:
+          ENERGY_SIM_REQUIRE_FFI: "1"
+        run: python3 -m energy_sim --samples 64 --backend ffi --workers 2 all
+      - name: Archive energy-sim evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: energy-sim-results
+          path: energy-sim/results
+          if-no-files-found: error
+          retention-days: 90

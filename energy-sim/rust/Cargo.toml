@@ -1,0 +1,21 @@
+[package]
+name = "energy-sim-engine"
+version = "0.1.0"
+edition = "2021"
+description = "Równoległy, godzinowy silnik dyspozycji dla energy-sim"
+license = "MIT"
+
+[lib]
+name = "energy_sim_engine"
+crate-type = ["rlib", "cdylib"]
+
+[features]
+default = ["rayon"]
+rayon = ["dep:rayon"]
+
+[dependencies]
+rayon = { version = "1.10", optional = true }
+
+[profile.release]
+opt-level = 3
+lto = true
