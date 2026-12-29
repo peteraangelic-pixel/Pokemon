@@ -3,7 +3,7 @@ import unittest
 
 from energy_sim.cost import crf
 from energy_sim.dispatch import simulate
-from energy_sim.optimize import evaluate
+from energy_sim.optimize import _neighbors, evaluate
 from energy_sim.parallel import evaluate_batch
 from energy_sim.profiles import make_profiles
 from energy_sim.techs import TECHS
@@ -63,6 +63,17 @@ class ModelTests(unittest.TestCase):
             self.assertAlmostEqual(expected["objective_usd"], actual["objective_usd"], places=6)
             self.assertAlmostEqual(expected["sim"]["unserved_mwh"],
                                    actual["sim"]["unserved_mwh"], places=8)
+
+    def test_coordinate_neighbors_can_add_and_remove_storage(self):
+        empty = {key: 0.0 for key in self.caps}
+        empty["gas"] = 1.0
+        neighbors = _neighbors(empty, 100.0)
+        self.assertTrue(any(item["li_p"] > 0.0 and item["li_e"] > 0.0
+                            for item in neighbors))
+        with_storage = dict(self.caps)
+        neighbors = _neighbors(with_storage, 100.0)
+        self.assertTrue(any(item["li_p"] == 0.0 and item["li_e"] == 0.0
+                            for item in neighbors))
 
     def test_crf_zero_rate(self):
         self.assertAlmostEqual(crf(0.0, 30.0), 1.0 / 30.0)

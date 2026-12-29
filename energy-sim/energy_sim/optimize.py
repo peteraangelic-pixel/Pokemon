@@ -64,14 +64,12 @@ def _sample_caps(rng, load_mw):
 
 def _normalise_caps(caps):
     out = {key: max(0.0, float(caps.get(key, 0.0))) for key in CAP_KEYS}
-    if out["li_p"] <= 1e-9:
-        out["li_e"] = 0.0
-    elif out["li_e"] <= 1e-9:
-        out["li_p"] = 0.0
-    if out["fe_p"] <= 1e-9:
-        out["fe_e"] = 0.0
-    elif out["fe_e"] <= 1e-9:
-        out["fe_p"] = 0.0
+    # Niekompletna para moc–energia nie ma sensu jako punkt startowy.
+    # _neighbors celowo tworzy pełną parę przy dodawaniu magazynu.
+    for power, energy in (("li_p", "li_e"), ("fe_p", "fe_e")):
+        if (out[power] <= 1e-9) != (out[energy] <= 1e-9):
+            out[power] = 0.0
+            out[energy] = 0.0
     return out
 
 
@@ -89,6 +87,22 @@ def _neighbors(caps, load_mw):
         for value in values:
             candidate = dict(caps)
             candidate[key] = value
+            # Dodanie magazynu z pary (0, 0) wymaga ustawienia obu pól.
+            # Wyłączenie jednego pola wyłącza cały magazyn.
+            for power, energy, duration in (
+                ("li_p", "li_e", 4.0), ("fe_p", "fe_e", 100.0)
+            ):
+                if key not in (power, energy):
+                    continue
+                other = energy if key == power else power
+                if value <= 1e-9:
+                    candidate[power] = 0.0
+                    candidate[energy] = 0.0
+                elif candidate.get(other, 0.0) <= 1e-9:
+                    if key == power:
+                        candidate[energy] = value * duration
+                    else:
+                        candidate[power] = value / duration
             candidate = _normalise_caps(candidate)
             if candidate not in candidates:
                 candidates.append(candidate)
