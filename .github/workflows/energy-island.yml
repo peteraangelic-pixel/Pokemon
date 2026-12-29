@@ -10,6 +10,9 @@ on:
       - ".github/workflows/energy-island.yml"
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   simulate:
     runs-on: ubuntu-latest
