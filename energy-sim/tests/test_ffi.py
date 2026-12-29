@@ -1,7 +1,9 @@
 import unittest
 
 from energy_sim import ffi
-from energy_sim.optimize import evaluate
+from energy_sim.evolution import evolve
+from energy_sim.optimize import CAP_KEYS, evaluate
+from energy_sim.profiles import make_profiles
 from energy_sim.techs import TECHS
 
 
@@ -10,6 +12,62 @@ class FfiTests(unittest.TestCase):
     def setUpClass(cls):
         if not ffi.available():
             raise unittest.SkipTest("Rust library is not built; run cargo build --release first")
+
+    def assert_result_close(self, left, right, label):
+        for key in CAP_KEYS:
+            a = float(left["caps"].get(key, 0.0))
+            b = float(right["caps"].get(key, 0.0))
+            self.assertAlmostEqual(a, b, delta=max(1e-6, abs(a) * 1e-7),
+                                   msg=f"{label}: caps.{key}")
+        for key in ("annual_cost_usd", "objective_usd", "lcoe_usd_mwh",
+                    "eue_frac", "co2_g_kwh", "curtail_mwh", "unserved_mwh",
+                    "materials_t", "land_km2"):
+            a, b = left[key], right[key]
+            self.assertAlmostEqual(a, b, delta=max(1e-6, abs(a) * 1e-7),
+                                   msg=f"{label}: {key}")
+
+    def test_full_evolution_ffi_matches_python(self):
+        profiles = make_profiles(load_mw=100.0, seed=1)
+        params = {"wacc": 0.07, "unserved_usd_mwh": 1000.0}
+        for co2_limit in (None, 50.0, 20.0):
+            label = "no-CO2-limit" if co2_limit is None else f"CO2<={int(co2_limit)}"
+            ffi_run = evolve(
+                profiles, TECHS, params, population=48, generations=6, elite=8,
+                seed=1, eue_target=0.001, co2_limit=co2_limit,
+                backend="ffi", workers=2,
+            )
+            python_run = evolve(
+                profiles, TECHS, params, population=48, generations=6, elite=8,
+                seed=1, eue_target=0.001, co2_limit=co2_limit,
+                backend="python", workers=1,
+            )
+            self.assertEqual(ffi_run.evaluations, python_run.evaluations, label)
+            self.assertEqual(len(ffi_run.history), len(python_run.history), label)
+            for generation, (ffi_row, python_row) in enumerate(
+                    zip(ffi_run.history, python_run.history)):
+                self.assertEqual(ffi_row["evaluated"], python_row["evaluated"],
+                                 f"{label} generation {generation}")
+                self.assertEqual(ffi_row["feasible_count"], python_row["feasible_count"],
+                                 f"{label} generation {generation}")
+                for key in ("best_objective_usd", "best_lcoe_usd_mwh",
+                            "best_eue_frac", "best_co2_g_kwh",
+                            "best_feasible_objective_usd", "best_feasible_lcoe_usd_mwh"):
+                    a, b = ffi_row[key], python_row[key]
+                    if a is None or b is None:
+                        self.assertEqual(a, b, f"{label} generation {generation}: {key}")
+                    else:
+                        self.assertAlmostEqual(a, b, delta=max(1e-5, abs(a) * 1e-7),
+                                               msg=f"{label} generation {generation}: {key}")
+            if ffi_run.best is None or python_run.best is None:
+                self.assertIsNone(ffi_run.best, label)
+                self.assertIsNone(python_run.best, label)
+            else:
+                self.assert_result_close(ffi_run.best, python_run.best, label + ": best")
+            self.assertEqual(len(ffi_run.top), len(python_run.top), label)
+            for rank, (ffi_result, python_result) in enumerate(
+                    zip(ffi_run.top, python_run.top), start=1):
+                self.assert_result_close(ffi_result, python_result,
+                                         f"{label}: top {rank}")
 
     def test_batch_matches_python_reference(self):
         profiles = {
