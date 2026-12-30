@@ -3,7 +3,7 @@ mod sim;
 
 use physics::TpvParams;
 use rayon::prelude::*;
-use sim::{simulate_island_24h, IslandConfig, IslandResult, BATTERY_CHEMS};
+use sim::{simulate_island_24h, IslandConfig, IslandResult, PrimarySource, BATTERY_CHEMS};
 use std::fs::File;
 use std::io::{BufWriter, Write};
 use std::time::Instant;
@@ -33,6 +33,7 @@ impl Rng {
 
 #[derive(Clone, Debug)]
 struct Genome {
+    source_idx: usize,
     core_thermal_mw: f64,
     tpv_heat_share: f64,
     t_emitter_k: f64,
@@ -48,14 +49,16 @@ struct Genome {
 impl Genome {
     fn random(rng: &mut Rng) -> Self {
         let chem_idx = (rng.next_u64() as usize) % BATTERY_CHEMS.len();
+        let source_idx = (rng.next_u64() as usize) % 3;
         Self {
-            core_thermal_mw: rng.range(280.0, 520.0),
+            source_idx,
+            core_thermal_mw: rng.range(300.0, 1100.0),
             tpv_heat_share: rng.range(0.10, 0.90),
             t_emitter_k: rng.range(1300.0, 1800.0),
             t_cell_k: rng.range(330.0, 470.0),
             bandgap_ev: rng.range(0.50, 0.78),
             r_sub: rng.range(0.90, 0.985),
-            tes_mwh: rng.range(50.0, 600.0),
+            tes_mwh: rng.range(20.0, 600.0),
             bat_mwh: rng.range(30.0, 350.0),
             bat_c_rate: rng.range(0.5, BATTERY_CHEMS[chem_idx].max_c_rate),
             chem_idx,
@@ -64,10 +67,13 @@ impl Genome {
 
     fn mutate(&self, rng: &mut Rng, scale: f64) -> Self {
         let mut g = self.clone();
+        if rng.f64() < 0.10 {
+            g.source_idx = (rng.next_u64() as usize) % 3;
+        }
         if rng.f64() < 0.15 {
             g.chem_idx = (rng.next_u64() as usize) % BATTERY_CHEMS.len();
         }
-        g.core_thermal_mw = (g.core_thermal_mw + rng.normal_approx() * 40.0 * scale).clamp(250.0, 600.0);
+        g.core_thermal_mw = (g.core_thermal_mw + rng.normal_approx() * 80.0 * scale).clamp(250.0, 1400.0);
         g.tpv_heat_share = (g.tpv_heat_share + rng.normal_approx() * 0.15 * scale).clamp(0.10, 0.95);
         g.t_emitter_k = (g.t_emitter_k + rng.normal_approx() * 80.0 * scale).clamp(1250.0, 1850.0);
         g.t_cell_k = (g.t_cell_k + rng.normal_approx() * 25.0 * scale).clamp(320.0, 480.0);
@@ -83,6 +89,7 @@ impl Genome {
     fn to_config(&self) -> IslandConfig {
         let chem = BATTERY_CHEMS[self.chem_idx];
         IslandConfig {
+            source: PrimarySource::from_idx(self.source_idx),
             core_thermal_mw: self.core_thermal_mw,
             tpv_heat_share: self.tpv_heat_share,
             tpv: TpvParams {
@@ -113,9 +120,9 @@ struct Evaluated {
 
 fn main() {
     let t0 = Instant::now();
-    let generations = 40;
-    let pop_size = 500;
-    let top_k = 12;
+    let generations = 50;
+    let pop_size = 2000;
+    let top_k = 20;
 
     let mut rng = Rng(0xDEAD_BEEF_CAFE_2026);
     let mut population: Vec<Genome> = (0..pop_size).map(|_| Genome::random(&mut rng)).collect();
@@ -203,15 +210,16 @@ fn main() {
     let mut top_w = BufWriter::new(top_file);
     writeln!(
         top_w,
-        "rank,lcoe_it_usd_mwh,combined_eff,tpv_eff,orc_eff,tpv_share,core_mw,t_emitter_k,t_cell_k,bandgap_ev,r_sub,tes_mwh,bat_chem,bat_mwh,bat_c_rate,efc_day,min_soc,passed"
+        "rank,source,lcoe_it_usd_mwh,combined_eff,tpv_eff,orc_eff,tpv_share,core_mw,t_emitter_k,t_cell_k,bandgap_ev,r_sub,tes_mwh,bat_chem,bat_mwh,bat_c_rate,efc_day,min_soc,passed"
     )
     .unwrap();
 
     for (i, e) in final_evals.iter().take(20).enumerate() {
         writeln!(
             top_w,
-            "{},{:.2},{:.4},{:.4},{:.4},{:.3},{:.1},{:.1},{:.1},{:.3},{:.3},{:.1},{},{:.1},{:.2},{:.3},{:.3},{}",
+            "{},{},{:.2},{:.4},{:.4},{:.4},{:.3},{:.1},{:.1},{:.1},{:.3},{:.3},{:.1},{},{:.1},{:.2},{:.3},{:.3},{}",
             i + 1,
+            PrimarySource::from_idx(e.genome.source_idx).name(),
             e.res.lcoe_it_usd_per_mwh,
             e.res.combined_eff,
             e.res.tpv_eff,

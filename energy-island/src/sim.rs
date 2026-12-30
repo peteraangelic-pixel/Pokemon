@@ -16,9 +16,35 @@ pub const BATTERY_CHEMS: [BatteryChem; 4] = [
     BatteryChem { name: "SSB-HT",  capex_usd_kwh: 175.0, cycle_life_efc: 7000.0, one_way_eff: 0.970, max_c_rate: 2.5 },
 ];
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PrimarySource {
+    HtgrTpvSco2,
+    AgsGeothermal,
+    FusionMhd,
+}
+
+impl PrimarySource {
+    pub fn name(&self) -> &'static str {
+        match self {
+            PrimarySource::HtgrTpvSco2 => "HTGR-TPV-sCO2",
+            PrimarySource::AgsGeothermal => "AGS-Geothermal",
+            PrimarySource::FusionMhd => "Fusion-MHD",
+        }
+    }
+    pub fn from_idx(idx: usize) -> Self {
+        match idx % 3 {
+            0 => PrimarySource::HtgrTpvSco2,
+            1 => PrimarySource::AgsGeothermal,
+            _ => PrimarySource::FusionMhd,
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct IslandConfig {
-    /// Stała moc termiczna rdzenia (np. HTGR/MMR) [MW_th]
+    /// Typ źródła pierwotnego
+    pub source: PrimarySource,
+    /// Stała moc termiczna źródła [MW_th]
     pub core_thermal_mw: f64,
     /// Ułamek ciepła rdzenia kierowany do TPV (reszta idzie bezpośrednio do turbiny sCO2/ORC) [0.1..0.95]
     pub tpv_heat_share: f64,
@@ -80,14 +106,35 @@ pub fn ai_cluster_load_mw(minute: usize, peak_mw: f64) -> f64 {
 
 pub fn simulate_island_24h(cfg: &IslandConfig) -> IslandResult {
     let tpv_out = simulate_tpv(&cfg.tpv);
-    // Turbina sCO2/ORC zasilana bezpośrednio z obiegu wysokotemperaturowego (~900 K)
     let sco2_eff = bottoming_orc_efficiency(900.0, cfg.t_amb_k, cfg.orc_carnot_fraction);
 
-    let tpv_elec_mw = cfg.core_thermal_mw * cfg.tpv_heat_share * tpv_out.efficiency;
-    let orc_elec_mw = cfg.core_thermal_mw * (1.0 - cfg.tpv_heat_share) * sco2_eff;
+    let (tpv_elec_mw, orc_elec_mw, tpv_eff_res, orc_eff_res) = match cfg.source {
+        PrimarySource::HtgrTpvSco2 => {
+            let te = cfg.core_thermal_mw * cfg.tpv_heat_share * tpv_out.efficiency;
+            let oe = cfg.core_thermal_mw * (1.0 - cfg.tpv_heat_share) * sco2_eff;
+            (te, oe, tpv_out.efficiency, sco2_eff)
+        }
+        PrimarySource::AgsGeothermal => {
+            // Głęboka geotermia zamknięta (~550 K): brak TPV, czyste ORC niskotemperaturowe
+            let ags_eff = bottoming_orc_efficiency(550.0, cfg.t_amb_k, cfg.orc_carnot_fraction);
+            (0.0, cfg.core_thermal_mw * ags_eff, 0.0, ags_eff)
+        }
+        PrimarySource::FusionMhd => {
+            // Fuzja + bezpośrednia konwersja MHD (DC) + cykl parowy/sCO2
+            let mhd_eff = 0.28;
+            let steam_eff = 0.24;
+            (
+                cfg.core_thermal_mw * mhd_eff,
+                cfg.core_thermal_mw * steam_eff,
+                mhd_eff,
+                steam_eff,
+            )
+        }
+    };
+
     let base_electric_mw = tpv_elec_mw + orc_elec_mw;
     let combined_eff = base_electric_mw / cfg.core_thermal_mw.max(1.0);
-    let orc_eff = sco2_eff;
+    let orc_eff = orc_eff_res;
 
     let one_way_eff = cfg.battery_chem.one_way_eff;
     let dt_h = 1.0 / 60.0; // 1 minuta
@@ -172,8 +219,18 @@ pub fn simulate_island_24h(cfg: &IslandConfig) -> IslandResult {
         1e9
     };
 
-    let capex_core_yr = cfg.core_thermal_mw * 1000.0 * 1400.0 * 0.065;
-    let capex_tpv_yr = tpv_area_m2 * 1200.0 * 0.085;
+    let (core_capex_kw_th, fuel_usd_mwh_th, om_frac) = match cfg.source {
+        PrimarySource::HtgrTpvSco2 => (1400.0, 4.5, 0.025),
+        PrimarySource::AgsGeothermal => (2400.0, 0.0, 0.015),
+        PrimarySource::FusionMhd => (2200.0, 1.5, 0.035),
+    };
+
+    let capex_core_yr = cfg.core_thermal_mw * 1000.0 * core_capex_kw_th * 0.065;
+    let capex_tpv_yr = if cfg.source == PrimarySource::HtgrTpvSco2 {
+        tpv_area_m2 * 1200.0 * 0.085
+    } else {
+        0.0
+    };
     let capex_orc_yr = orc_elec_mw * 1000.0 * 1100.0 * 0.075;
     let capex_tes_yr = cfg.tes_capacity_mwh * 1000.0 * 22.0 * 0.070;
 
@@ -185,8 +242,7 @@ pub fn simulate_island_24h(cfg: &IslandConfig) -> IslandResult {
     let bat_crf = (1.0 / bat_life_years) + 0.04;
     let capex_bat_yr = cfg.battery_capacity_mwh * 1000.0 * cfg.battery_chem.capex_usd_kwh * bat_crf;
 
-    // Paliwo jądrowe + O&M (~10 $/MWh_th * 0.35 + stałe O&M 2.5% CAPEX)
-    let fuel_om_yr = cfg.core_thermal_mw * 8760.0 * 4.5 + 0.025 * (capex_core_yr / 0.065);
+    let fuel_om_yr = cfg.core_thermal_mw * 8760.0 * fuel_usd_mwh_th + om_frac * (capex_core_yr / 0.065);
     let total_annual_cost = capex_core_yr + capex_tpv_yr + capex_orc_yr + capex_tes_yr + capex_bat_yr + fuel_om_yr;
 
     // Roczna energia dostarczona do klastra IT (MWh_IT/rok)
@@ -199,7 +255,7 @@ pub fn simulate_island_24h(cfg: &IslandConfig) -> IslandResult {
     };
 
     IslandResult {
-        tpv_eff: tpv_out.efficiency,
+        tpv_eff: tpv_eff_res,
         orc_eff,
         combined_eff,
         base_electric_mw,
