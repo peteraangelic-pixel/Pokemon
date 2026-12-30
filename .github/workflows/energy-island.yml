@@ -41,13 +41,14 @@ jobs:
           cargo run --release --bin energy-island
           cargo run --release --bin chem_discovery
           cargo run --release --bin gas_pressure_discovery
+          cargo run --release --bin stress_test_1s
 
       - name: Commit results to branch
         working-directory: .
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add energy-island/evolution_history.csv energy-island/top_solutions.csv energy-island/chem_top_solutions.csv energy-island/gas_pressure_top.csv
+          git add energy-island/evolution_history.csv energy-island/top_solutions.csv energy-island/chem_top_solutions.csv energy-island/gas_pressure_top.csv energy-island/stress_test_1s.csv
           git diff --staged --quiet || git commit -m "results(energy-island): update evolution_history.csv and top_solutions.csv [skip ci]"
           git push
 
