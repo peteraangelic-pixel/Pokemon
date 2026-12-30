@@ -108,6 +108,11 @@ impl Genome {
             battery_max_power_mw: self.bat_mwh * self.bat_c_rate,
             battery_chem: chem,
             ai_peak_load_mw: 250.0,
+            // Wartości zgodne z poprzednimi runami (cena gazu 22, bez CO2, CAPEX 1.0, min SoC 5%)
+            gas_usd_mwh_th: 22.0,
+            co2_usd_t: 0.0,
+            capex_factor: 1.0,
+            min_soc_req: 0.05,
         }
     }
 }

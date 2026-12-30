@@ -92,6 +92,14 @@ pub struct IslandConfig {
     pub battery_chem: BatteryChem,
     /// Szczytowe zapotrzebowanie klastra AI [MW_el]
     pub ai_peak_load_mw: f64,
+    /// Cena gazu [USD/MWh_th] (używana tylko przez GasTpvSco2)
+    pub gas_usd_mwh_th: f64,
+    /// Cena CO2 [USD/t] (używana tylko przez GasTpvSco2)
+    pub co2_usd_t: f64,
+    /// Mnożnik CAPEX rdzenia (1.0 = wartości bazowe)
+    pub capex_factor: f64,
+    /// Minimalny SoC baterii wymagany, by konfiguracja przeszła (margines N-1)
+    pub min_soc_req: f64,
 }
 
 #[derive(Clone, Debug)]
@@ -241,7 +249,7 @@ pub fn simulate_island_24h(cfg: &IslandConfig) -> IslandResult {
         0.0
     };
 
-    let passed = unserved_mwh <= 1e-3 && min_soc >= 0.05;
+    let passed = unserved_mwh <= 1e-3 && min_soc >= cfg.min_soc_req;
 
     // Chłodzenie absorpcyjne napędzane ciepłem resztkowym z ORC obniża efektywne PUE z 1.15 do ~1.03
     let effective_pue = 1.03;
@@ -267,12 +275,17 @@ pub fn simulate_island_24h(cfg: &IslandConfig) -> IslandResult {
     // - Fusion: 2200 $/kW_th, paliwo 1.5 $/MWh_th, O&M 3.5%, CRF 0.065
     let (core_capex_kw_th, fuel_usd_mwh_th, om_frac, core_crf) = match cfg.source {
         PrimarySource::HtgrTpvSco2 => (1400.0, 4.5, 0.025, 0.065),
-        PrimarySource::GasTpvSco2 => (650.0, 22.0, 0.035, 0.075),
+        PrimarySource::GasTpvSco2 => (
+            650.0,
+            cfg.gas_usd_mwh_th + cfg.co2_usd_t * PrimarySource::GasTpvSco2.co2_t_per_mwh_th(),
+            0.035,
+            0.075,
+        ),
         PrimarySource::AgsGeothermal => (2400.0, 0.0, 0.015, 0.065),
         PrimarySource::FusionMhd => (2200.0, 1.5, 0.035, 0.065),
     };
 
-    let capex_core_usd = cfg.core_thermal_mw * 1000.0 * core_capex_kw_th;
+    let capex_core_usd = cfg.core_thermal_mw * 1000.0 * core_capex_kw_th * cfg.capex_factor;
     let capex_core_yr = capex_core_usd * core_crf;
     let capex_tpv_usd = if matches!(cfg.source, PrimarySource::HtgrTpvSco2 | PrimarySource::GasTpvSco2) {
         tpv_area_m2 * 1200.0
