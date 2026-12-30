@@ -34,6 +34,26 @@ python3 -m energy_sim --samples 128 --backend ffi all
 Bez Rayonu ten sam kod działa sekwencyjnie. ABI ma wersję 1 i jest sprawdzane
 przy ładowaniu.
 
+## Screening reakcji — Rust + Rayon
+
+```bash
+cd rust
+cargo test
+cargo run --release --bin reaction_screen
+```
+
+Moduł `reaction_screen` ocenia 900 scenariuszy bilansu energii dla pięciu znanych
+reakcji benchmarkowych: moce 0,5/1/5 MW, temperatura, ciśnienie i dodatkowy nakład
+energii zewnętrznej. Wyniki trafiają do `results/reaction-screen.csv` i
+`results/reaction-screen-summary.csv`.
+
+To **nie jest model kinetyki ani procedura eksperymentalna**. ΔH jest stałą
+wartością standardową; temperatura i ciśnienie są kontekstem scenariusza, a nie
+udowodnionym czynnikiem zwiększającym energię. Promieniowanie jest traktowane
+tylko jako dodatkowy nakład energii, bez przypisywania mu darmowego wkładu do
+reakcji. Reakcje niebezpieczne są benchmarkami z flagami ryzyka, nie kandydatami
+do wdrożenia.
+
 ## Ewolucja architektur
 
 `optimize` i `all` używają algorytmu ewolucyjnego: elita rodziców, krzyżowanie

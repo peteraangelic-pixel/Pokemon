@@ -8,6 +8,8 @@
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::slice;
 
+pub mod reaction_screen;
+
 pub const TECH_COUNT: usize = 7;
 pub const ABI_VERSION: u32 = 1;
 
