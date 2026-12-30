@@ -105,19 +105,36 @@ struct ChemEval {
 }
 
 fn evaluate(g: &ChemGenome) -> ChemEval {
+    // Wymóg 1: wszystkie składniki w mieszaninie muszą być unikalne
+    for i in 0..g.n_comp {
+        for j in (i + 1)..g.n_comp {
+            if g.indices[i] == g.indices[j] {
+                return ChemEval {
+                    genome: g.clone(),
+                    energy_mj_kg: 0.0,
+                    energy_mj_l: 0.0,
+                    cabinet_kw_for_72h: 0.0,
+                    clean_score: 0.0,
+                    synergy_bonus: 1.0,
+                    score: 0.0,
+                };
+            }
+        }
+    }
+
     let mut sum_w = 0.0;
     for i in 0..g.n_comp {
         sum_w += g.weights[i];
     }
 
-    let mut has_fuel = false;
-    let mut has_ox = false;
-    let mut has_med = false;
+    let mut fuel_mass_frac = 0.0;
+    let mut ox_mass_frac = 0.0;
+    let mut med_mass_frac = 0.0;
     let mut has_al = false;
     let mut has_gain = false;
     let mut has_h2o = false;
 
-    let mut e_mj_kg = 0.0;
+    let mut e_fuel_mj_kg = 0.0;
     let mut inv_density = 0.0;
     let mut clean = 1.0;
 
@@ -125,21 +142,23 @@ fn evaluate(g: &ChemGenome) -> ChemEval {
         let sp = SPECIES_DB[g.indices[i]];
         let w = g.weights[i] / sum_w;
         match sp.role {
-            Role::Fuel => has_fuel = true,
-            Role::Oxidizer => has_ox = true,
-            Role::Mediator => has_med = true,
+            Role::Fuel => {
+                fuel_mass_frac += w;
+                e_fuel_mj_kg += w * sp.energy_mj_kg;
+            }
+            Role::Oxidizer => ox_mass_frac += w,
+            Role::Mediator => med_mass_frac += w,
         }
-        if sp.name == "Al" { has_al = true; }
-        if sp.name == "Ga_In" { has_gain = true; }
-        if sp.name == "H2O_st" || sp.name == "H2O2" { has_h2o = true; }
+        if sp.name == "Al" && w >= 0.05 { has_al = true; }
+        if sp.name == "Ga_In" && w >= 0.02 { has_gain = true; }
+        if (sp.name == "H2O_st" || sp.name == "H2O2") && w >= 0.15 { has_h2o = true; }
 
-        e_mj_kg += w * sp.energy_mj_kg;
         inv_density += w / sp.density.max(0.1);
         clean *= sp.clean_score.powf(w);
     }
 
-    // Wymóg: musi być paliwo i utleniacz; mediator daje bonus kinetyczny
-    if !has_fuel || !has_ox {
+    // Wymóg 2: realny bilans stechiometryczny (utleniacz musi stanowić min. ~35% masy, inaczej paliwo nie spali się w całości)
+    if fuel_mass_frac < 0.10 || ox_mass_frac < 0.25 {
         return ChemEval {
             genome: g.clone(),
             energy_mj_kg: 0.0,
@@ -151,10 +170,14 @@ fn evaluate(g: &ChemGenome) -> ChemEval {
         };
     }
 
-    // Realistyczna synergia: np. Al + Ga_In + H2O (ciekły gal/ind usuwa warstwę tlenku glinu w temp. pokojowej!)
-    let mut synergy = if has_med { 1.12 } else { 0.90 };
+    // Limit stechiometryczny: nadmiar paliwa bez utleniacza nie daje energii
+    let stoich_util = (ox_mass_frac / (fuel_mass_frac * 0.9)).min(1.0);
+    let e_mj_kg = e_fuel_mj_kg * stoich_util;
+
+    // Realistyczna synergia: mediator >= 2% masy poprawia kinetykę
+    let mut synergy = if med_mass_frac >= 0.02 { 1.10 } else { 0.92 };
     if has_al && has_gain && has_h2o {
-        synergy *= 1.20;
+        synergy *= 1.15;
     }
 
     let eff_mj_kg = e_mj_kg * synergy;
