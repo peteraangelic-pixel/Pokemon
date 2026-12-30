@@ -1,12 +1,30 @@
 use crate::physics::{bottoming_orc_efficiency, simulate_tpv, TpvParams};
 
+#[derive(Clone, Copy, Debug)]
+pub struct BatteryChem {
+    pub name: &'static str,
+    pub capex_usd_kwh: f64,
+    pub cycle_life_efc: f64,
+    pub one_way_eff: f64,
+    pub max_c_rate: f64,
+}
+
+pub const BATTERY_CHEMS: [BatteryChem; 4] = [
+    BatteryChem { name: "LFP-Ind", capex_usd_kwh: 115.0, cycle_life_efc: 5500.0, one_way_eff: 0.955, max_c_rate: 1.5 },
+    BatteryChem { name: "NMC-HP",  capex_usd_kwh: 155.0, cycle_life_efc: 2500.0, one_way_eff: 0.965, max_c_rate: 3.0 },
+    BatteryChem { name: "DRX-Sim", capex_usd_kwh: 135.0, cycle_life_efc: 4000.0, one_way_eff: 0.960, max_c_rate: 2.0 },
+    BatteryChem { name: "SSB-HT",  capex_usd_kwh: 175.0, cycle_life_efc: 7000.0, one_way_eff: 0.970, max_c_rate: 2.5 },
+];
+
 #[derive(Clone, Debug)]
 pub struct IslandConfig {
     /// Stała moc termiczna rdzenia (np. HTGR/MMR) [MW_th]
     pub core_thermal_mw: f64,
+    /// Ułamek ciepła rdzenia kierowany do TPV (reszta idzie bezpośrednio do turbiny sCO2/ORC) [0.1..0.95]
+    pub tpv_heat_share: f64,
     /// Parametry konwertera TPV
     pub tpv: TpvParams,
-    /// Ułamek Carnota dla dolnego stopnia ORC (np. 0.45 - 0.60)
+    /// Ułamek Carnota dla turbiny sCO2/ORC (np. 0.55 - 0.65)
     pub orc_carnot_fraction: f64,
     /// Temperatura otoczenia / chłodzenia [K]
     pub t_amb_k: f64,
@@ -14,10 +32,10 @@ pub struct IslandConfig {
     pub tes_capacity_mwh: f64,
     /// Pojemność bufora bateryjnego DC [MWh_el]
     pub battery_capacity_mwh: f64,
-    /// Maksymalna moc ładowania/rozładowania baterii [MW_el] (np. C-rate * pojemność)
+    /// Maksymalna moc ładowania/rozładowania baterii [MW_el]
     pub battery_max_power_mw: f64,
-    /// Sprawność jednostronna baterii (charge = discharge = sqrt(round_trip))
-    pub battery_one_way_eff: f64,
+    /// Chemia baterii z battery-sim
+    pub battery_chem: BatteryChem,
     /// Szczytowe zapotrzebowanie klastra AI [MW_el]
     pub ai_peak_load_mw: f64,
 }
@@ -62,12 +80,16 @@ pub fn ai_cluster_load_mw(minute: usize, peak_mw: f64) -> f64 {
 
 pub fn simulate_island_24h(cfg: &IslandConfig) -> IslandResult {
     let tpv_out = simulate_tpv(&cfg.tpv);
-    let orc_eff = bottoming_orc_efficiency(cfg.tpv.t_cell_k, cfg.t_amb_k, cfg.orc_carnot_fraction);
+    // Turbina sCO2/ORC zasilana bezpośrednio z obiegu wysokotemperaturowego (~900 K)
+    let sco2_eff = bottoming_orc_efficiency(900.0, cfg.t_amb_k, cfg.orc_carnot_fraction);
 
-    // Łączna sprawność kaskady: TPV + (1 - TPV) * ORC
-    let combined_eff = tpv_out.efficiency + (1.0 - tpv_out.efficiency) * orc_eff;
-    let base_electric_mw = cfg.core_thermal_mw * combined_eff;
+    let tpv_elec_mw = cfg.core_thermal_mw * cfg.tpv_heat_share * tpv_out.efficiency;
+    let orc_elec_mw = cfg.core_thermal_mw * (1.0 - cfg.tpv_heat_share) * sco2_eff;
+    let base_electric_mw = tpv_elec_mw + orc_elec_mw;
+    let combined_eff = base_electric_mw / cfg.core_thermal_mw.max(1.0);
+    let orc_eff = sco2_eff;
 
+    let one_way_eff = cfg.battery_chem.one_way_eff;
     let dt_h = 1.0 / 60.0; // 1 minuta
     let mut tes_mwh = cfg.tes_capacity_mwh * 0.5;
     let mut bat_mwh = cfg.battery_capacity_mwh * 0.6;
@@ -84,11 +106,10 @@ pub fn simulate_island_24h(cfg: &IslandConfig) -> IslandResult {
         let net_mw = base_electric_mw - load_mw;
 
         if net_mw >= 0.0 {
-            // Nadmiar mocy elektrycznej: ładujemy baterię, reszta może iść do TES (grzałki/magazyn)
             let bat_space = (cfg.battery_capacity_mwh - bat_mwh).max(0.0);
-            let max_charge_mw = cfg.battery_max_power_mw.min(bat_space / (dt_h * cfg.battery_one_way_eff));
+            let max_charge_mw = cfg.battery_max_power_mw.min(bat_space / (dt_h * one_way_eff));
             let charge_mw = net_mw.min(max_charge_mw);
-            bat_mwh += charge_mw * dt_h * cfg.battery_one_way_eff;
+            bat_mwh += charge_mw * dt_h * one_way_eff;
             bat_throughput_mwh += charge_mw * dt_h;
 
             let rem_mw = net_mw - charge_mw;
@@ -99,16 +120,14 @@ pub fn simulate_island_24h(cfg: &IslandConfig) -> IslandResult {
                 curtailed_heat_mwh += (rem_mw * dt_h - to_tes).max(0.0);
             }
         } else {
-            // Deficyt mocy: najpierw rozładowujemy baterię DC (natychmiastowa odpowiedź)
             let deficit_mw = -net_mw;
-            let max_dis_mw = cfg.battery_max_power_mw.min((bat_mwh * cfg.battery_one_way_eff) / dt_h);
+            let max_dis_mw = cfg.battery_max_power_mw.min((bat_mwh * one_way_eff) / dt_h);
             let dis_mw = deficit_mw.min(max_dis_mw);
-            bat_mwh -= (dis_mw * dt_h) / cfg.battery_one_way_eff;
+            bat_mwh -= (dis_mw * dt_h) / one_way_eff;
             bat_throughput_mwh += dis_mw * dt_h;
 
             let rem_deficit_mw = deficit_mw - dis_mw;
             if rem_deficit_mw > 0.0 {
-                // Awaryjnie wsparcie z TES przez ORC (ograniczone sprawnością dolną)
                 let max_tes_el_mw = (tes_mwh * orc_eff) / dt_h;
                 let from_tes_el = rem_deficit_mw.min(max_tes_el_mw);
                 tes_mwh -= (from_tes_el * dt_h) / orc_eff.max(0.05);
@@ -147,13 +166,11 @@ pub fn simulate_island_24h(cfg: &IslandConfig) -> IslandResult {
     // - ORC: 1100 $/kW_el_orc, żywotność 25 lat (CRF ~ 0.075)
     // - TES: 22 $/kWh_th, żywotność 30 lat (CRF ~ 0.070)
     // - Bateria DC: 140 $/kWh_el, wymiana co max(15 lat, 4500 EFC / (EFC_day * 365))
-    let tpv_elec_mw = cfg.core_thermal_mw * tpv_out.efficiency;
     let tpv_area_m2 = if tpv_out.power_density_w_m2 > 1.0 {
         (tpv_elec_mw * 1e6) / tpv_out.power_density_w_m2
     } else {
         1e9
     };
-    let orc_elec_mw = (cfg.core_thermal_mw * (1.0 - tpv_out.efficiency)) * orc_eff;
 
     let capex_core_yr = cfg.core_thermal_mw * 1000.0 * 1400.0 * 0.065;
     let capex_tpv_yr = tpv_area_m2 * 1200.0 * 0.085;
@@ -161,12 +178,12 @@ pub fn simulate_island_24h(cfg: &IslandConfig) -> IslandResult {
     let capex_tes_yr = cfg.tes_capacity_mwh * 1000.0 * 22.0 * 0.070;
 
     let bat_life_years = if efc_per_day > 1e-4 {
-        (4500.0 / (efc_per_day * 365.0)).clamp(2.0, 15.0)
+        (cfg.battery_chem.cycle_life_efc / (efc_per_day * 365.0)).clamp(2.0, 15.0)
     } else {
         15.0
     };
     let bat_crf = (1.0 / bat_life_years) + 0.04;
-    let capex_bat_yr = cfg.battery_capacity_mwh * 1000.0 * 140.0 * bat_crf;
+    let capex_bat_yr = cfg.battery_capacity_mwh * 1000.0 * cfg.battery_chem.capex_usd_kwh * bat_crf;
 
     // Paliwo jądrowe + O&M (~10 $/MWh_th * 0.35 + stałe O&M 2.5% CAPEX)
     let fuel_om_yr = cfg.core_thermal_mw * 8760.0 * 4.5 + 0.025 * (capex_core_yr / 0.065);

@@ -3,7 +3,7 @@ mod sim;
 
 use physics::TpvParams;
 use rayon::prelude::*;
-use sim::{simulate_island_24h, IslandConfig, IslandResult};
+use sim::{simulate_island_24h, IslandConfig, IslandResult, BATTERY_CHEMS};
 use std::fs::File;
 use std::io::{BufWriter, Write};
 use std::time::Instant;
@@ -34,6 +34,7 @@ impl Rng {
 #[derive(Clone, Debug)]
 struct Genome {
     core_thermal_mw: f64,
+    tpv_heat_share: f64,
     t_emitter_k: f64,
     t_cell_k: f64,
     bandgap_ev: f64,
@@ -41,38 +42,49 @@ struct Genome {
     tes_mwh: f64,
     bat_mwh: f64,
     bat_c_rate: f64,
+    chem_idx: usize,
 }
 
 impl Genome {
     fn random(rng: &mut Rng) -> Self {
+        let chem_idx = (rng.next_u64() as usize) % BATTERY_CHEMS.len();
         Self {
             core_thermal_mw: rng.range(280.0, 520.0),
+            tpv_heat_share: rng.range(0.10, 0.90),
             t_emitter_k: rng.range(1300.0, 1800.0),
             t_cell_k: rng.range(330.0, 470.0),
             bandgap_ev: rng.range(0.50, 0.78),
             r_sub: rng.range(0.90, 0.985),
             tes_mwh: rng.range(50.0, 600.0),
             bat_mwh: rng.range(30.0, 350.0),
-            bat_c_rate: rng.range(0.8, 2.5),
+            bat_c_rate: rng.range(0.5, BATTERY_CHEMS[chem_idx].max_c_rate),
+            chem_idx,
         }
     }
 
     fn mutate(&self, rng: &mut Rng, scale: f64) -> Self {
         let mut g = self.clone();
+        if rng.f64() < 0.15 {
+            g.chem_idx = (rng.next_u64() as usize) % BATTERY_CHEMS.len();
+        }
         g.core_thermal_mw = (g.core_thermal_mw + rng.normal_approx() * 40.0 * scale).clamp(250.0, 600.0);
+        g.tpv_heat_share = (g.tpv_heat_share + rng.normal_approx() * 0.15 * scale).clamp(0.10, 0.95);
         g.t_emitter_k = (g.t_emitter_k + rng.normal_approx() * 80.0 * scale).clamp(1250.0, 1850.0);
         g.t_cell_k = (g.t_cell_k + rng.normal_approx() * 25.0 * scale).clamp(320.0, 480.0);
         g.bandgap_ev = (g.bandgap_ev + rng.normal_approx() * 0.05 * scale).clamp(0.48, 0.80);
         g.r_sub = (g.r_sub + rng.normal_approx() * 0.015 * scale).clamp(0.88, 0.985);
         g.tes_mwh = (g.tes_mwh + rng.normal_approx() * 60.0 * scale).clamp(20.0, 800.0);
         g.bat_mwh = (g.bat_mwh + rng.normal_approx() * 40.0 * scale).clamp(20.0, 400.0);
-        g.bat_c_rate = (g.bat_c_rate + rng.normal_approx() * 0.3 * scale).clamp(0.5, 3.0);
+        let max_c = BATTERY_CHEMS[g.chem_idx].max_c_rate;
+        g.bat_c_rate = (g.bat_c_rate + rng.normal_approx() * 0.3 * scale).clamp(0.4, max_c);
         g
     }
 
     fn to_config(&self) -> IslandConfig {
+        let chem = BATTERY_CHEMS[self.chem_idx];
         IslandConfig {
             core_thermal_mw: self.core_thermal_mw,
+            tpv_heat_share: self.tpv_heat_share,
             tpv: TpvParams {
                 t_emitter_k: self.t_emitter_k,
                 t_cell_k: self.t_cell_k,
@@ -82,12 +94,12 @@ impl Genome {
                 emissivity_above: 0.90,
                 fill_factor: 0.82,
             },
-            orc_carnot_fraction: 0.52,
+            orc_carnot_fraction: 0.60,
             t_amb_k: 298.0,
             tes_capacity_mwh: self.tes_mwh,
             battery_capacity_mwh: self.bat_mwh,
             battery_max_power_mw: self.bat_mwh * self.bat_c_rate,
-            battery_one_way_eff: 0.96,
+            battery_chem: chem,
             ai_peak_load_mw: 250.0,
         }
     }
@@ -191,25 +203,27 @@ fn main() {
     let mut top_w = BufWriter::new(top_file);
     writeln!(
         top_w,
-        "rank,lcoe_it_usd_mwh,combined_eff,tpv_eff,orc_eff,core_mw,t_emitter_k,t_cell_k,bandgap_ev,r_sub,tes_mwh,bat_mwh,bat_c_rate,efc_day,min_soc,passed"
+        "rank,lcoe_it_usd_mwh,combined_eff,tpv_eff,orc_eff,tpv_share,core_mw,t_emitter_k,t_cell_k,bandgap_ev,r_sub,tes_mwh,bat_chem,bat_mwh,bat_c_rate,efc_day,min_soc,passed"
     )
     .unwrap();
 
     for (i, e) in final_evals.iter().take(20).enumerate() {
         writeln!(
             top_w,
-            "{},{:.2},{:.4},{:.4},{:.4},{:.1},{:.1},{:.1},{:.3},{:.3},{:.1},{:.1},{:.2},{:.3},{:.3},{}",
+            "{},{:.2},{:.4},{:.4},{:.4},{:.3},{:.1},{:.1},{:.1},{:.3},{:.3},{:.1},{},{:.1},{:.2},{:.3},{:.3},{}",
             i + 1,
             e.res.lcoe_it_usd_per_mwh,
             e.res.combined_eff,
             e.res.tpv_eff,
             e.res.orc_eff,
+            e.genome.tpv_heat_share,
             e.genome.core_thermal_mw,
             e.genome.t_emitter_k,
             e.genome.t_cell_k,
             e.genome.bandgap_ev,
             e.genome.r_sub,
             e.genome.tes_mwh,
+            BATTERY_CHEMS[e.genome.chem_idx].name,
             e.genome.bat_mwh,
             e.genome.bat_c_rate,
             e.res.battery_efc_per_day,
