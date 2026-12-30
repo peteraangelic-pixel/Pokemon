@@ -120,49 +120,63 @@ struct Evaluated {
 
 fn main() {
     let t0 = Instant::now();
-    let generations = 50;
-    let pop_size = 2000;
-    let top_k = 20;
+    let num_islands = 4;
+    let island_pop = 1000;
+    let generations = 60;
+    let top_k = 15;
 
     let mut rng = Rng(0xDEAD_BEEF_CAFE_2026);
-    let mut population: Vec<Genome> = (0..pop_size).map(|_| Genome::random(&mut rng)).collect();
+    let mut islands: Vec<Vec<Genome>> = (0..num_islands)
+        .map(|_| (0..island_pop).map(|_| Genome::random(&mut rng)).collect())
+        .collect();
 
     let hist_file = File::create("evolution_history.csv").expect("evolution_history.csv");
     let mut hist_w = BufWriter::new(hist_file);
     writeln!(hist_w, "gen,passed_count,best_lcoe_it,best_combined_eff,best_core_mw,best_bat_mwh").unwrap();
 
     println!(
-        "Start ewolucji energy-island: {} pokolen x {} osobnikow = {} symulacji (Rayon threads: {})",
+        "Start 4-wyspowej ewolucji energy-island: {} wysp x {} osobnikow x {} pokolen = {} symulacji (Rayon threads: {})",
+        num_islands,
+        island_pop,
         generations,
-        pop_size,
-        generations * pop_size,
+        num_islands * island_pop * generations,
         rayon::current_num_threads()
     );
 
     let mut final_evals: Vec<Evaluated> = Vec::new();
 
     for gen in 0..generations {
-        let mut evals: Vec<Evaluated> = population
-            .par_iter()
-            .map(|g| {
-                let res = simulate_island_24h(&g.to_config());
-                Evaluated {
-                    genome: g.clone(),
-                    res,
-                }
+        let mut all_evals: Vec<Vec<Evaluated>> = islands
+            .iter()
+            .map(|pop| {
+                let mut ev: Vec<Evaluated> = pop
+                    .par_iter()
+                    .map(|g| Evaluated {
+                        genome: g.clone(),
+                        res: simulate_island_24h(&g.to_config()),
+                    })
+                    .collect();
+                ev.sort_by(|a, b| {
+                    b.res
+                        .passed
+                        .cmp(&a.res.passed)
+                        .then_with(|| a.res.lcoe_it_usd_per_mwh.partial_cmp(&b.res.lcoe_it_usd_per_mwh).unwrap())
+                });
+                ev
             })
             .collect();
 
-        // Sortowanie: najpierw passed=true, potem najniższe LCOE_IT ($/MWh_IT)
-        evals.sort_by(|a, b| {
+        // Globalnie najlepszy w tym pokoleniu
+        let mut global_flat: Vec<Evaluated> = all_evals.iter().flat_map(|v| v.iter().cloned()).collect();
+        global_flat.sort_by(|a, b| {
             b.res
                 .passed
                 .cmp(&a.res.passed)
                 .then_with(|| a.res.lcoe_it_usd_per_mwh.partial_cmp(&b.res.lcoe_it_usd_per_mwh).unwrap())
         });
 
-        let passed_count = evals.iter().filter(|e| e.res.passed).count();
-        let best = &evals[0];
+        let passed_count = global_flat.iter().filter(|e| e.res.passed).count();
+        let best = &global_flat[0];
         writeln!(
             hist_w,
             "{},{},{:.2},{:.4},{:.1},{:.1}",
@@ -175,34 +189,39 @@ fn main() {
         )
         .unwrap();
 
-        if gen % 10 == 0 || gen == generations - 1 {
+        if gen % 15 == 0 || gen == generations - 1 {
             println!(
-                "Gen {:2}: passed={:3}/{} | Best LCOE_IT=${:.2}/MWh | eff={:.1}% | core={:.0}MW_th | bat={:.0}MWh",
+                "Gen {:2}: passed={:4}/{} | Best={} LCOE_IT=${:.2}/MWh | eff={:.1}% | bat={} ({:.0}MWh)",
                 gen,
                 passed_count,
-                pop_size,
+                num_islands * island_pop,
+                PrimarySource::from_idx(best.genome.source_idx).name(),
                 best.res.lcoe_it_usd_per_mwh,
                 best.res.combined_eff * 100.0,
-                best.genome.core_thermal_mw,
+                BATTERY_CHEMS[best.genome.chem_idx].name,
                 best.genome.bat_mwh
             );
         }
 
         if gen == generations - 1 {
-            final_evals = evals;
+            final_evals = global_flat;
             break;
         }
 
-        // Selekcja Top-K rodziców + mutacje z malejącą skalą
-        let parents: Vec<Genome> = evals.iter().take(top_k).map(|e| e.genome.clone()).collect();
-        let scale = (1.0 - (gen as f64) / (generations as f64)).max(0.15);
-
-        let mut next_pop = parents.clone(); // elityzm
-        while next_pop.len() < pop_size {
-            let p_idx = (rng.next_u64() as usize) % parents.len();
-            next_pop.push(parents[p_idx].mutate(&mut rng, scale));
+        let scale = (1.0 - (gen as f64) / (generations as f64)).max(0.12);
+        for isl in 0..num_islands {
+            let mut parents: Vec<Genome> = all_evals[isl].iter().take(top_k).map(|e| e.genome.clone()).collect();
+            // Migracja co 10 pokoleń: wstrzykujemy globalnego lidera na każdą wyspę
+            if gen % 10 == 0 && gen > 0 {
+                parents[top_k - 1] = best.genome.clone();
+            }
+            let mut next_pop = parents.clone();
+            while next_pop.len() < island_pop {
+                let p_idx = (rng.next_u64() as usize) % parents.len();
+                next_pop.push(parents[p_idx].mutate(&mut rng, scale));
+            }
+            islands[isl] = next_pop;
         }
-        population = next_pop;
     }
 
     // Zapis Top 20 rozwiązań końcowych
