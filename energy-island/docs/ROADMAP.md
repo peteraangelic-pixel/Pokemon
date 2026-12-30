@@ -19,7 +19,7 @@ Zasady (zapożyczone z dyscypliny `quantlab`):
 
 **Kryterium spełnione:** wszystkie runy zielone, wyniki w CSV w repo.
 
-## Etap 1 — Uczciwość modelu 🔄 (BIEŻĄCY)
+## Etap 1 — Uczciwość modelu 🔄 (BIEŻĄCY; część 1 zrobiona: wrażliwość gaz × CO₂ i CAPEX, patrz `VERDYKTY.md` V1–V2)
 Znane słabe punkty, które trzeba naprawić przed jakimkolwiek wnioskiem:
 1. **Margines N-1:** `passed` wymagał tylko `min_SoC ≥ 5%`, a test 1 s zszedł do 0,1%.
    → Wymóg zmieniony na `min_SoC ≥ 20%` (parametr `min_soc_req`, domyślnie nadal 5% dla zgodności wyników).
