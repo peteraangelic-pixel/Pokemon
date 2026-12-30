@@ -34,25 +34,30 @@ python3 -m energy_sim --samples 128 --backend ffi all
 Bez Rayonu ten sam kod działa sekwencyjnie. ABI ma wersję 1 i jest sprawdzane
 przy ładowaniu.
 
-## Screening reakcji — Rust + Rayon
+## Combinatorial screening hipotez — Rust + Rayon
 
 ```bash
 cd rust
 cargo test
-cargo run --release --bin reaction_screen
+cargo run --release --bin candidate_screen
 ```
 
-Moduł `reaction_screen` ocenia 900 scenariuszy bilansu energii dla pięciu znanych
-reakcji benchmarkowych: moce 0,5/1/5 MW, temperatura, ciśnienie i dodatkowy nakład
-energii zewnętrznej. Wyniki trafiają do `results/reaction-screen.csv` i
-`results/reaction-screen-summary.csv`.
+Moduł `candidate_screen` generuje atomowo zbilansowane mieszaniny dwóch różnych
+paliw pierwiastkowych z tlenem i dwoma produktami. Nie przeszukuje literatury
+i nie używa pięciu znanych reakcji benchmarkowych jako listy kandydatów. Referencyjny
+przelicznik daje 101 kandydatur i 18 180 scenariuszy: moce 0,5/1/5 MW, temperatury,
+ciśnienia i dodatkowy nakład energii zewnętrznej. Wyniki trafiają do
+`results/candidate-screen.csv` i `results/candidate-screen-summary.csv`.
 
-To **nie jest model kinetyki ani procedura eksperymentalna**. ΔH jest stałą
-wartością standardową; temperatura i ciśnienie są kontekstem scenariusza, a nie
-udowodnionym czynnikiem zwiększającym energię. Promieniowanie jest traktowane
-tylko jako dodatkowy nakład energii, bez przypisywania mu darmowego wkładu do
-reakcji. Reakcje niebezpieczne są benchmarkami z flagami ryzyka, nie kandydatami
-do wdrożenia.
+Katalog liczbowy wejściowy jest w `candidate_data/species.csv`; zawiera stabilne
+pierwiastki i flagi ryzyka/toksyczności. To **nie jest model kinetyki, procedura
+experymentalna ani dowód nowego źródła energii**. ΔH pochodzi z jawnych stałych
+screeningowych i cyklu Hess'a; temperatura i ciśnienie są kontekstem scenariusza,
+a promieniowanie jest dodatkowym nakładem energii. Mieszaniny mogą być addytywne,
+więc wynik wymaga niezależnej walidacji termodynamicznej i kinetycznej.
+
+Stary moduł `reaction_screen` pozostaje wyłącznie regresją dla wcześniejszych
+benchmarków; nie jest już krokiem poszukiwania kandydatów w workflow.
 
 ## Ewolucja architektur
 
@@ -99,7 +104,8 @@ Wnioski z przeglądu kontowych repo i zdalnych gałęzi są w
 [REVIEW_REPO_2026-12-29.md](REVIEW_REPO_2026-12-29.md). Ocena opcjonalnego
 wykorzystania fal oceanu — [WAVE_ENERGY.md](WAVE_ENERGY.md). Najnowsza walidacja
 pełnego przebiegu ewolucji — [WALIDACJA_EWOLUCJI_2026-12-29.md](WALIDACJA_EWOLUCJI_2026-12-29.md).
-Metodologia i wyniki screeningu reakcji — [REACTION_SCREEN.md](REACTION_SCREEN.md).
+Metodologia i wyniki combinatorialnego screeningu hipotez — [CANDIDATE_SCREEN.md](CANDIDATE_SCREEN.md).
+Historyczny bilans znanych benchmarków — [REACTION_SCREEN.md](REACTION_SCREEN.md).
 
 ## Ważne ograniczenia
 

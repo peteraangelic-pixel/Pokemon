@@ -34,9 +34,12 @@ jobs:
       - name: Build release cdylib
         working-directory: energy-sim/rust
         run: cargo build --release
-      - name: Reaction energy-balance screening (Rust + Rayon)
+      - name: Mixed-element candidate hypothesis screening (Rust + Rayon)
         working-directory: energy-sim/rust
-        run: cargo run --release --bin reaction_screen
+        run: cargo run --release --bin candidate_screen
+      - name: Candidate screen Python cross-check
+        working-directory: energy-sim
+        run: python3 tests/candidate_screen_reference.py
       - name: Python model + multiprocessing + evolution tests
         working-directory: energy-sim
         run: python3 -m unittest discover -s tests -p 'test_model.py' -v

@@ -8,6 +8,7 @@
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::slice;
 
+pub mod candidate_screen;
 pub mod reaction_screen;
 
 pub const TECH_COUNT: usize = 7;

@@ -1,4 +1,7 @@
-# Screening reakcji chemicznych — bilans energii
+# Historyczny screening reakcji chemicznych — bilans energii
+
+> Ten dokument opisuje wcześniejsze benchmarki regresyjne. Aktualne generowanie
+> kandydatur mieszaninowych jest opisane w [CANDIDATE_SCREEN.md](CANDIDATE_SCREEN.md).
 
 Data: 2026-12-29  
 Moduł: `energy-sim/rust/src/reaction_screen.rs`  
