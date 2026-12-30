@@ -19,6 +19,7 @@ pub const BATTERY_CHEMS: [BatteryChem; 4] = [
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PrimarySource {
     HtgrTpvSco2,
+    GasTpvSco2,
     AgsGeothermal,
     FusionMhd,
 }
@@ -27,15 +28,42 @@ impl PrimarySource {
     pub fn name(&self) -> &'static str {
         match self {
             PrimarySource::HtgrTpvSco2 => "HTGR-TPV-sCO2",
+            PrimarySource::GasTpvSco2 => "GAS-TPV-sCO2",
             PrimarySource::AgsGeothermal => "AGS-Geothermal",
             PrimarySource::FusionMhd => "Fusion-MHD",
         }
     }
     pub fn from_idx(idx: usize) -> Self {
-        match idx % 3 {
+        match idx % 4 {
             0 => PrimarySource::HtgrTpvSco2,
-            1 => PrimarySource::AgsGeothermal,
+            1 => PrimarySource::GasTpvSco2,
+            2 => PrimarySource::AgsGeothermal,
             _ => PrimarySource::FusionMhd,
+        }
+    }
+    /// Wszystkie źródła (do raportów best-per-source)
+    pub fn all() -> [PrimarySource; 4] {
+        [
+            PrimarySource::HtgrTpvSco2,
+            PrimarySource::GasTpvSco2,
+            PrimarySource::AgsGeothermal,
+            PrimarySource::FusionMhd,
+        ]
+    }
+    /// Szacowany czas budowy do pierwszego prądu [lata] - kluczowa przewaga wariantu gazowego
+    pub fn build_years(&self) -> f64 {
+        match self {
+            PrimarySource::HtgrTpvSco2 => 5.0,
+            PrimarySource::GasTpvSco2 => 2.0,
+            PrimarySource::AgsGeothermal => 4.0,
+            PrimarySource::FusionMhd => 8.0,
+        }
+    }
+    /// Emisja CO2 z spalania gazu ziemnego [tCO2 / MWh_th] (0 dla jądra/geotermii/fuzji)
+    pub fn co2_t_per_mwh_th(&self) -> f64 {
+        match self {
+            PrimarySource::GasTpvSco2 => 0.202,
+            _ => 0.0,
         }
     }
 }
@@ -79,6 +107,16 @@ pub struct IslandResult {
     pub battery_efc_per_day: f64,
     pub min_battery_soc: f64,
     pub passed: bool,
+    /// Całkowity CAPEX wyspy [USD] (rdzeń + TPV + ORC + TES + bateria)
+    pub capex_total_usd: f64,
+    /// Czas budowy [lata]
+    pub build_years: f64,
+    /// Roczna emisja CO2 [t/rok] (tylko wariant gazowy)
+    pub co2_t_per_year: f64,
+    /// Koszt paliwa na MWh_IT [USD/MWh_IT]
+    pub fuel_usd_per_mwh_it: f64,
+    /// Roczny koszt całkowity [USD/rok]
+    pub annual_cost_usd: f64,
 }
 
 /// Generuje syntetyczny, realistyczny profil obciążenia mega-centrum AI (24h, krok 1 min = 1440 pkt):
@@ -109,7 +147,9 @@ pub fn simulate_island_24h(cfg: &IslandConfig) -> IslandResult {
     let sco2_eff = bottoming_orc_efficiency(900.0, cfg.t_amb_k, cfg.orc_carnot_fraction);
 
     let (tpv_elec_mw, orc_elec_mw, tpv_eff_res, orc_eff_res) = match cfg.source {
-        PrimarySource::HtgrTpvSco2 => {
+        PrimarySource::HtgrTpvSco2 | PrimarySource::GasTpvSco2 => {
+            // HTGR i gazowa turbina/palnik: ta sama fizyka TPV + sCO2.
+            // Różnica jest tylko ekonomiczna (CAPEX, paliwo, CO2, czas budowy) - patrz niżej.
             let te = cfg.core_thermal_mw * cfg.tpv_heat_share * tpv_out.efficiency;
             let oe = cfg.core_thermal_mw * (1.0 - cfg.tpv_heat_share) * sco2_eff;
             (te, oe, tpv_out.efficiency, sco2_eff)
@@ -219,20 +259,31 @@ pub fn simulate_island_24h(cfg: &IslandConfig) -> IslandResult {
         1e9
     };
 
-    let (core_capex_kw_th, fuel_usd_mwh_th, om_frac) = match cfg.source {
-        PrimarySource::HtgrTpvSco2 => (1400.0, 4.5, 0.025),
-        PrimarySource::AgsGeothermal => (2400.0, 0.0, 0.015),
-        PrimarySource::FusionMhd => (2200.0, 1.5, 0.035),
+    // Ekonomia źródeł (NOAK, seryjnie):
+    // - HTGR: 1400 $/kW_th, paliwo 4.5 $/MWh_th, O&M 2.5% CAPEX/rok, CRF 0.065 (40 lat), budowa 5 lat
+    // - GAS (turbina gazowa + TPV na płomieniu/spalinach): 650 $/kW_th, gaz 22 $/MWh_th (~6.5 $/MMBtu blend US/EU),
+    //   O&M 3.5% (przeglądy turbiny), CRF 0.075 (25 lat), budowa 2 lata, CO2 0.202 t/MWh_th
+    // - AGS: 2400 $/kW_th, bez paliwa, O&M 1.5%, CRF 0.065
+    // - Fusion: 2200 $/kW_th, paliwo 1.5 $/MWh_th, O&M 3.5%, CRF 0.065
+    let (core_capex_kw_th, fuel_usd_mwh_th, om_frac, core_crf) = match cfg.source {
+        PrimarySource::HtgrTpvSco2 => (1400.0, 4.5, 0.025, 0.065),
+        PrimarySource::GasTpvSco2 => (650.0, 22.0, 0.035, 0.075),
+        PrimarySource::AgsGeothermal => (2400.0, 0.0, 0.015, 0.065),
+        PrimarySource::FusionMhd => (2200.0, 1.5, 0.035, 0.065),
     };
 
-    let capex_core_yr = cfg.core_thermal_mw * 1000.0 * core_capex_kw_th * 0.065;
-    let capex_tpv_yr = if cfg.source == PrimarySource::HtgrTpvSco2 {
-        tpv_area_m2 * 1200.0 * 0.085
+    let capex_core_usd = cfg.core_thermal_mw * 1000.0 * core_capex_kw_th;
+    let capex_core_yr = capex_core_usd * core_crf;
+    let capex_tpv_usd = if matches!(cfg.source, PrimarySource::HtgrTpvSco2 | PrimarySource::GasTpvSco2) {
+        tpv_area_m2 * 1200.0
     } else {
         0.0
     };
-    let capex_orc_yr = orc_elec_mw * 1000.0 * 1100.0 * 0.075;
-    let capex_tes_yr = cfg.tes_capacity_mwh * 1000.0 * 22.0 * 0.070;
+    let capex_tpv_yr = capex_tpv_usd * 0.085;
+    let capex_orc_usd = orc_elec_mw * 1000.0 * 1100.0;
+    let capex_orc_yr = capex_orc_usd * 0.075;
+    let capex_tes_usd = cfg.tes_capacity_mwh * 1000.0 * 22.0;
+    let capex_tes_yr = capex_tes_usd * 0.070;
 
     let bat_life_years = if efc_per_day > 1e-4 {
         (cfg.battery_chem.cycle_life_efc / (efc_per_day * 365.0)).clamp(2.0, 15.0)
@@ -240,10 +291,14 @@ pub fn simulate_island_24h(cfg: &IslandConfig) -> IslandResult {
         15.0
     };
     let bat_crf = (1.0 / bat_life_years) + 0.04;
-    let capex_bat_yr = cfg.battery_capacity_mwh * 1000.0 * cfg.battery_chem.capex_usd_kwh * bat_crf;
+    let capex_bat_usd = cfg.battery_capacity_mwh * 1000.0 * cfg.battery_chem.capex_usd_kwh;
+    let capex_bat_yr = capex_bat_usd * bat_crf;
 
-    let fuel_om_yr = cfg.core_thermal_mw * 8760.0 * fuel_usd_mwh_th + om_frac * (capex_core_yr / 0.065);
+    let fuel_yr = cfg.core_thermal_mw * 8760.0 * fuel_usd_mwh_th;
+    let om_yr = om_frac * capex_core_usd;
+    let fuel_om_yr = fuel_yr + om_yr;
     let total_annual_cost = capex_core_yr + capex_tpv_yr + capex_orc_yr + capex_tes_yr + capex_bat_yr + fuel_om_yr;
+    let capex_total_usd = capex_core_usd + capex_tpv_usd + capex_orc_usd + capex_tes_usd + capex_bat_usd;
 
     // Roczna energia dostarczona do klastra IT (MWh_IT/rok)
     let daily_load_mwh: f64 = (0..1440).map(|m| ai_cluster_load_mw(m, cfg.ai_peak_load_mw) * dt_h).sum();
@@ -253,6 +308,8 @@ pub fn simulate_island_24h(cfg: &IslandConfig) -> IslandResult {
     } else {
         9999.0
     };
+    let fuel_usd_per_mwh_it = if annual_it_mwh > 1.0 { fuel_yr / annual_it_mwh } else { 0.0 };
+    let co2_t_per_year = cfg.core_thermal_mw * 8760.0 * cfg.source.co2_t_per_mwh_th();
 
     IslandResult {
         tpv_eff: tpv_eff_res,
@@ -266,5 +323,10 @@ pub fn simulate_island_24h(cfg: &IslandConfig) -> IslandResult {
         battery_efc_per_day: efc_per_day,
         min_battery_soc: min_soc,
         passed,
+        capex_total_usd,
+        build_years: cfg.source.build_years(),
+        co2_t_per_year,
+        fuel_usd_per_mwh_it,
+        annual_cost_usd: total_annual_cost,
     }
 }

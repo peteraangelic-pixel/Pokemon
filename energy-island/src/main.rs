@@ -49,7 +49,7 @@ struct Genome {
 impl Genome {
     fn random(rng: &mut Rng) -> Self {
         let chem_idx = (rng.next_u64() as usize) % BATTERY_CHEMS.len();
-        let source_idx = (rng.next_u64() as usize) % 3;
+        let source_idx = (rng.next_u64() as usize) % 4;
         Self {
             source_idx,
             core_thermal_mw: rng.range(300.0, 1100.0),
@@ -68,7 +68,7 @@ impl Genome {
     fn mutate(&self, rng: &mut Rng, scale: f64) -> Self {
         let mut g = self.clone();
         if rng.f64() < 0.10 {
-            g.source_idx = (rng.next_u64() as usize) % 3;
+            g.source_idx = (rng.next_u64() as usize) % 4;
         }
         if rng.f64() < 0.15 {
             g.chem_idx = (rng.next_u64() as usize) % BATTERY_CHEMS.len();
@@ -229,14 +229,14 @@ fn main() {
     let mut top_w = BufWriter::new(top_file);
     writeln!(
         top_w,
-        "rank,source,lcoe_it_usd_mwh,combined_eff,tpv_eff,orc_eff,tpv_share,core_mw,t_emitter_k,t_cell_k,bandgap_ev,r_sub,tes_mwh,bat_chem,bat_mwh,bat_c_rate,efc_day,min_soc,passed"
+        "rank,source,lcoe_it_usd_mwh,combined_eff,tpv_eff,orc_eff,tpv_share,core_mw,t_emitter_k,t_cell_k,bandgap_ev,r_sub,tes_mwh,bat_chem,bat_mwh,bat_c_rate,efc_day,min_soc,passed,capex_musd,build_years,co2_t_yr,fuel_usd_mwh_it,annual_cost_musd"
     )
     .unwrap();
 
     for (i, e) in final_evals.iter().take(20).enumerate() {
         writeln!(
             top_w,
-            "{},{},{:.2},{:.4},{:.4},{:.4},{:.3},{:.1},{:.1},{:.1},{:.3},{:.3},{:.1},{},{:.1},{:.2},{:.3},{:.3},{}",
+            "{},{},{:.2},{:.4},{:.4},{:.4},{:.3},{:.1},{:.1},{:.1},{:.3},{:.3},{:.1},{},{:.1},{:.2},{:.3},{:.3},{},{:.1},{:.1},{:.0},{:.2},{:.1}",
             i + 1,
             PrimarySource::from_idx(e.genome.source_idx).name(),
             e.res.lcoe_it_usd_per_mwh,
@@ -255,9 +255,55 @@ fn main() {
             e.genome.bat_c_rate,
             e.res.battery_efc_per_day,
             e.res.min_battery_soc,
-            e.res.passed
+            e.res.passed,
+            e.res.capex_total_usd / 1e6,
+            e.res.build_years,
+            e.res.co2_t_per_year,
+            e.res.fuel_usd_per_mwh_it,
+            e.res.annual_cost_usd / 1e6
         )
         .unwrap();
+    }
+
+    // Zapis najlepszego rozwiązania dla KAŻDEGO źródła (porównanie 1:1 HTGR vs GAS vs AGS vs Fusion)
+    let best_file = File::create("best_per_source.csv").expect("best_per_source.csv");
+    let mut best_w = BufWriter::new(best_file);
+    writeln!(
+        best_w,
+        "source,lcoe_it_usd_mwh,combined_eff,tpv_eff,orc_eff,tpv_share,core_mw,t_emitter_k,t_cell_k,bandgap_ev,r_sub,tes_mwh,bat_chem,bat_mwh,bat_c_rate,efc_day,min_soc,passed,capex_musd,build_years,co2_t_yr,fuel_usd_mwh_it,annual_cost_musd"
+    )
+    .unwrap();
+    for src in PrimarySource::all() {
+        if let Some(e) = final_evals.iter().find(|e| PrimarySource::from_idx(e.genome.source_idx) == src) {
+            writeln!(
+                best_w,
+                "{},{:.2},{:.4},{:.4},{:.4},{:.3},{:.1},{:.1},{:.1},{:.3},{:.3},{:.1},{},{:.1},{:.2},{:.3},{:.3},{},{:.1},{:.1},{:.0},{:.2},{:.1}",
+                src.name(),
+                e.res.lcoe_it_usd_per_mwh,
+                e.res.combined_eff,
+                e.res.tpv_eff,
+                e.res.orc_eff,
+                e.genome.tpv_heat_share,
+                e.genome.core_thermal_mw,
+                e.genome.t_emitter_k,
+                e.genome.t_cell_k,
+                e.genome.bandgap_ev,
+                e.genome.r_sub,
+                e.genome.tes_mwh,
+                BATTERY_CHEMS[e.genome.chem_idx].name,
+                e.genome.bat_mwh,
+                e.genome.bat_c_rate,
+                e.res.battery_efc_per_day,
+                e.res.min_battery_soc,
+                e.res.passed,
+                e.res.capex_total_usd / 1e6,
+                e.res.build_years,
+                e.res.co2_t_per_year,
+                e.res.fuel_usd_per_mwh_it,
+                e.res.annual_cost_usd / 1e6
+            )
+            .unwrap();
+        }
     }
 
     println!("Zakonczono w {:.2}s!", t0.elapsed().as_secs_f64());
