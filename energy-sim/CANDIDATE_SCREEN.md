@@ -113,7 +113,10 @@ kandydatura jest nowym, bezpiecznym i ciągłym źródłem dużej mocy.
 - referencyjny driver Python: `tests/candidate_screen_reference.py`,
 - katalog wejściowy: `candidate_data/species.csv`,
 - kod: `rust/src/candidate_screen.rs` i `rust/src/bin/candidate_screen.rs`,
-- CI wykonuje `cargo run --release --bin candidate_screen` z Rayonem.
+- CI wykonuje `cargo run --release --bin candidate_screen` z Rayonem,
+- Actions ENERGY `52665027050` dla commita `b692042`: sukces, w tym testy Rust
+  z/without Rayon oraz krok `Candidate screen Python cross-check`,
+- artifact `energy-sim-results`: ID `18204158597` (metadane runu).
 
 Lokalnie wyniki referencyjne są generowane poleceniem:
 
